@@ -78,7 +78,7 @@ To fill the screen with a 4:3 or 5:4 image, set scaling in your graphics softwar
 | Intel | Intel Graphics Software > Display | Scaling Mode: GPU Scaling, then Stretched |
 
 Menu names change between driver versions. Some laptops and games ignore GPU scaling, and some games need the same resolution chosen in their own video menu. When the desktop is stretched, the crosshair is stretched with it.
-
+ 
 ## Settings
 
 Settings are saved to `ray_color_config.json`: in `%APPDATA%\Ray Color` for the installed app, or next to the script when run from source. The file is excluded from Git. Delete it to return to defaults.
