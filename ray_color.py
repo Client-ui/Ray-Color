@@ -1,7 +1,8 @@
 """Ray Color - a Windows-only desktop comfort utility.
 
-Crosshair overlay, display-mode switcher and gamma-ramp color controls.
-It uses only documented Windows desktop APIs (user32 / gdi32) through ctypes.
+Crosshair overlay, display-mode and scaling switcher, gamma-ramp color controls and
+digital vibrance. It uses only Windows desktop APIs (user32 / gdi32 / the Magnification
+API) plus NVIDIA's own driver library (NVAPI) for digital vibrance when one is installed.
 It never opens, reads, hooks, injects into or modifies any other process or file
 belonging to a game, and it never generates keyboard or mouse input.
 
@@ -15,6 +16,7 @@ import math
 import os
 import queue
 import re
+import struct
 import sys
 import threading
 import tkinter as tk
@@ -23,6 +25,7 @@ from pathlib import Path
 from tkinter import colorchooser, messagebox
 
 APP_NAME = "Ray Color"
+APP_ID = "RayColor.DesktopUtility"  # taskbar identity, so the icon is ours and not Python's
 if getattr(sys, "frozen", False):  # installed build: keep settings in the user's profile
     APP_DIR = Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME
     APP_DIR.mkdir(parents=True, exist_ok=True)
@@ -30,13 +33,23 @@ else:
     APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "ray_color_config.json"
 RECOVERY_PATH = APP_DIR / "ray_color_recovery.json"
+VIBRANCE_RECOVERY_PATH = APP_DIR / "ray_color_vibrance_recovery.json"
+
+
+def resource_path(name):
+    """Bundled asset (PyInstaller unpacks data next to the exe; from source it is ./assets)."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / "assets" / name
+
 
 # Theme
-BG, PANEL, FIELD = "#130D1E", "#1D142E", "#2A1D42"
+BG, PANEL, FIELD, RAISED, BORDER = "#130D1E", "#1D142E", "#2A1D42", "#37275A", "#3A2A5C"
 PURPLE, PURPLE_HI = "#7C3AED", "#9333EA"
 ORANGE, ORANGE_HI = "#F97316", "#FB923C"
-TEXT, MUTED = "#F8FAFC", "#C4B5FD"
-FONT = "Segoe UI"
+TEXT, MUTED, DIM = "#F8FAFC", "#C4B5FD", "#A090C8"
+OK, WARN, ERROR = "#4ADE80", "#FBBF24", "#F87171"
+STATUS_COLORS = {"info": MUTED, "ok": OK, "warn": WARN, "error": ERROR}
+FONT, FONT_SEMI = "Segoe UI", "Segoe UI Semibold"
 OVERLAY_KEY = "#010203"  # this exact color is rendered fully transparent
 
 DISCLAIMER = (
@@ -53,6 +66,7 @@ SWATCHES = (
 )
 RES_PRESETS = ((1920, 1080), (1440, 1080), (1280, 960), (1680, 1050), (1280, 1024))
 
+VIBRANCE_DEFAULT = 50  # percent; 50 is "no change" for the software fallback
 COLOR_DEFAULTS = {"gamma": 1.0, "brightness": 0, "contrast": 100, "warmth": 0}
 COLOR_PRESETS = {
     "Default": COLOR_DEFAULTS,
@@ -75,7 +89,7 @@ DEFAULT_CONFIG = {
     "crosshair": {"shape": "Cross", "size": 8, "thickness": 2, "gap": 4,
                   "opacity": 100, "outline": True, "color": ORANGE},
     "resolution": {"width": 1440, "height": 1080, "confirm": True, "notes": ""},
-    "color": dict(COLOR_DEFAULTS, apply_on_start=False),
+    "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=False),
 }
 
 
@@ -115,6 +129,7 @@ def merge_config(data):
     for key, (_, low, high, step) in COLOR_RANGES.items():
         value = clamp(result["color"][key], low, high)
         result["color"][key] = round(value, 2) if step < 1 else int(round(value))
+    result["color"]["vibrance"] = int(round(clamp(result["color"]["vibrance"], 0, 100)))
     for key in ("width", "height"):
         result["resolution"][key] = int(clamp(result["resolution"][key], 320, 16384))
     return result
@@ -148,6 +163,54 @@ def aspect_text(width, height):
             return f"{name}  ({ratio:.3f})"
     divisor = math.gcd(width, height)
     return f"{width // divisor}:{height // divisor}  ({ratio:.3f})"
+
+
+def stretch_factor(width, height, native_width, native_height):
+    """How much wider (>1) or narrower (<1) the picture looks when width x height is
+    stretched to fill a native_width x native_height panel (vertical stays 1.0)."""
+    return (native_width / native_height) / (width / height)
+
+
+def stretch_text(width, height, native):
+    """One plain-language line describing what stretching does to this resolution."""
+    if not native:
+        return ""
+    factor = stretch_factor(width, height, native[0], native[1])
+    if abs(factor - 1.0) < 0.01:
+        return "Same shape as your screen, so stretching changes nothing at this size."
+    if factor > 1:
+        return (f"{width}x{height} on a {native[0]}x{native[1]} screen: stretched, everything "
+                f"looks {factor:.2f}x wider.")
+    return (f"{width}x{height} on a {native[0]}x{native[1]} screen: stretched, everything "
+            f"looks {1 / factor:.2f}x taller.")
+
+
+def percent_to_saturation(percent):
+    """Software-vibrance mapping: 0% = 0.25x, 50% = unchanged, 100% = 2x saturation."""
+    p = clamp(percent, 0, 100)
+    return 0.25 + 0.75 * p / 50.0 if p <= 50 else 1.0 + (p - 50) / 50.0
+
+
+def saturation_matrix(saturation):
+    """5x5 row-major color matrix (row vector [R G B A 1] times matrix) that scales
+    saturation around Rec.709 luma. This is the layout MAGCOLOREFFECT expects."""
+    lum = (0.2126, 0.7152, 0.0722)
+    matrix = [[0.0] * 5 for _ in range(5)]
+    for i in range(3):
+        for j in range(3):
+            matrix[i][j] = (1.0 - saturation) * lum[i] + (saturation if i == j else 0.0)
+    matrix[3][3] = matrix[4][4] = 1.0
+    return [v for row in matrix for v in row]
+
+
+def level_from_percent(percent, low, high):
+    return int(round(low + (high - low) * clamp(percent, 0, 100) / 100.0))
+
+
+def percent_from_level(level, low, high):
+    if high <= low:
+        return VIBRANCE_DEFAULT
+    return int(round(clamp(100.0 * (level - low) / (high - low), 0, 100)))
 
 
 def build_ramp(original, gamma, brightness, contrast, warmth):
@@ -248,9 +311,345 @@ class DEVMODEW(ctypes.Structure):
 
 GammaRamp = (wintypes.WORD * 256) * 3
 
+# Display Configuration (CCD) structures, laid out exactly like wingdi.h. Fixed-width
+# ctypes types are used on purpose: the sizes (72 and 64 bytes) are checked by the tests.
+u32, i32 = ctypes.c_uint32, ctypes.c_int32
+
+
+class LUID(ctypes.Structure):
+    _fields_ = [("LowPart", u32), ("HighPart", i32)]
+
+
+class DisplaySource(ctypes.Structure):
+    _fields_ = [("adapterId", LUID), ("id", u32), ("modeInfoIdx", u32), ("statusFlags", u32)]
+
+
+class Rational(ctypes.Structure):
+    _fields_ = [("Numerator", u32), ("Denominator", u32)]
+
+
+class DisplayTarget(ctypes.Structure):
+    _fields_ = [("adapterId", LUID), ("id", u32), ("modeInfoIdx", u32),
+                ("outputTechnology", u32), ("rotation", u32), ("scaling", u32),
+                ("refreshRate", Rational), ("scanLineOrdering", u32),
+                ("targetAvailable", i32), ("statusFlags", u32)]
+
+
+class DisplayPath(ctypes.Structure):
+    _fields_ = [("sourceInfo", DisplaySource), ("targetInfo", DisplayTarget), ("flags", u32)]
+
+
+class DisplayMode(ctypes.Structure):
+    """infoType 1 = source mode: width, height, pixelFormat, position(x, y) at data[0:20]."""
+    _fields_ = [("infoType", u32), ("id", u32), ("adapterId", LUID), ("data", ctypes.c_ubyte * 48)]
+
+
+class DvcInfoEx(ctypes.Structure):  # NV_DISPLAY_DVC_INFO_EX
+    _fields_ = [("version", u32), ("currentLevel", i32), ("minLevel", i32),
+                ("maxLevel", i32), ("defaultLevel", i32)]
+
+
+class MonitorInfoEx(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD),
+                ("szDevice", ctypes.c_wchar * 32)]
+
+
+def declare(func, result, *args):
+    func.restype, func.argtypes = result, list(args)
+
+
+class DisplayConfigError(Exception):
+    def __init__(self, code, message=None):
+        super().__init__(message or ScalingControl.explain(code))
+        self.code = code
+
+
+class ScalingControl:
+    """Display scaling (stretched / aspect ratio / centered) through the Windows
+    Display Configuration API (QueryDisplayConfig / SetDisplayConfig).
+
+    Note: there is no DC_STRETCHED flag; the real setting is the 'scaling' field of the
+    display path (DISPLAYCONFIG_SCALING_STRETCHED = 3). Changes are applied without
+    SDC_SAVE_TO_DATABASE, so they are temporary, and original is restored on exit."""
+
+    IDENTITY, CENTERED, STRETCHED, ASPECT, CUSTOM = 1, 2, 3, 4, 5
+    NAMES = {1: "Native 1:1", 2: "Centered", 3: "Stretched", 4: "Aspect ratio", 5: "Custom"}
+    QDC_ONLY_ACTIVE_PATHS = 0x2
+    SDC_VALIDATE, SDC_APPLY, SDC_USE_SUPPLIED, SDC_ALLOW_CHANGES = 0x40, 0x80, 0x20, 0x400
+    INSUFFICIENT_BUFFER = 122
+
+    def __init__(self, user):
+        self.user = user
+        declare(user.GetDisplayConfigBufferSizes, ctypes.c_long, u32,
+                ctypes.POINTER(u32), ctypes.POINTER(u32))
+        declare(user.QueryDisplayConfig, ctypes.c_long, u32, ctypes.POINTER(u32),
+                ctypes.POINTER(DisplayPath), ctypes.POINTER(u32),
+                ctypes.POINTER(DisplayMode), ctypes.c_void_p)
+        declare(user.SetDisplayConfig, ctypes.c_long, u32, ctypes.POINTER(DisplayPath),
+                u32, ctypes.POINTER(DisplayMode), u32)
+        self.original = None   # scaling Windows had when Ray Color first looked
+        self.changed = False   # True while we are away from original
+
+    @staticmethod
+    def explain(code):
+        reasons = {
+            5: "Windows denied access (this does not work over remote desktop).",
+            31: "The graphics driver reported a failure.",
+            50: "The graphics driver does not allow changing scaling this way.",
+            87: "The graphics driver rejected that scaling mode.",
+            1610: "The driver cannot use that scaling mode with the current display setup.",
+        }
+        return reasons.get(code, f"Windows returned error {code}.")
+
+    def _query(self):
+        for _ in range(3):  # the topology can change between the two calls
+            n_paths, n_modes = u32(), u32()
+            rc = self.user.GetDisplayConfigBufferSizes(
+                self.QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), ctypes.byref(n_modes))
+            if rc:
+                raise DisplayConfigError(rc)
+            paths = (DisplayPath * max(n_paths.value, 1))()
+            modes = (DisplayMode * max(n_modes.value, 1))()
+            rc = self.user.QueryDisplayConfig(
+                self.QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), paths,
+                ctypes.byref(n_modes), modes, None)
+            if rc == self.INSUFFICIENT_BUFFER:
+                continue
+            if rc:
+                raise DisplayConfigError(rc)
+            return paths, modes, n_paths.value, n_modes.value, self._primary(paths, modes,
+                                                                               n_paths.value,
+                                                                               n_modes.value)
+        raise DisplayConfigError(self.INSUFFICIENT_BUFFER)
+
+    @staticmethod
+    def _primary(paths, modes, n_paths, n_modes):
+        """Index of the primary monitor's path: the one whose desktop position is (0, 0)."""
+        if n_paths == 1:
+            return 0
+        for index in range(n_paths):
+            mode_index = paths[index].sourceInfo.modeInfoIdx
+            if mode_index < n_modes and modes[mode_index].infoType == 1:
+                x, y = struct.unpack_from("<ii", bytes(modes[mode_index].data), 12)
+                if (x, y) == (0, 0):
+                    return index
+        raise DisplayConfigError(0, "Could not tell which monitor is the primary one.")
+
+    def current(self):
+        """(scaling value, None) or (None, reason)."""
+        try:
+            paths, _modes, _n, _m, index = self._query()
+        except DisplayConfigError as exc:
+            return None, str(exc)
+        value = paths[index].targetInfo.scaling
+        if self.original is None:
+            self.original = value
+        return value, None
+
+    def restore_target(self):
+        """What the 'stretch off' switch means: Windows' original mode, never stretched."""
+        if self.original in (None, self.STRETCHED):
+            return self.ASPECT
+        return self.original
+
+    def put_back(self):
+        """Return to exactly what Windows had when Ray Color started (if we changed it)."""
+        if self.changed and self.original is not None:
+            return self.apply(self.original)
+        return True, ""
+
+    def apply(self, wanted):
+        """Set the primary display's scaling. Returns (ok, message); never raises."""
+        name = self.NAMES.get(wanted, str(wanted))
+        try:
+            paths, modes, n_paths, n_modes, index = self._query()
+            before = paths[index].targetInfo.scaling
+            if self.original is None:
+                self.original = before
+            if before == wanted:
+                self.changed = before != self.original
+                return True, f"Scaling is already {name}."
+            paths[index].targetInfo.scaling = wanted
+            flags = self.SDC_USE_SUPPLIED | self.SDC_ALLOW_CHANGES
+            for step in (self.SDC_VALIDATE, self.SDC_APPLY):  # test first, then apply
+                rc = self.user.SetDisplayConfig(n_paths, paths, n_modes, modes, flags | step)
+                if rc:
+                    raise DisplayConfigError(rc)
+            after, error = self.current()
+        except DisplayConfigError as exc:
+            return False, f"Could not set {name} scaling. {exc}"
+        except OSError as exc:
+            return False, f"Could not set {name} scaling ({exc})."
+        if after != wanted:
+            kept = self.NAMES.get(after, "its own mode")
+            return False, (f"Windows accepted the change but the driver kept {kept} scaling. "
+                           "Set it in your GPU control panel instead.")
+        self.changed = after != self.original
+        return True, f"Scaling is now {name}."
+
+
+class VibranceControl:
+    """Digital vibrance with a safe fallback chain:
+
+    1. NVIDIA GPUs: NVAPI's Digital Vibrance Control (the same setting as the NVIDIA
+       control panel), loaded from the driver's own nvapi64.dll.
+    2. Anything else: Windows' built-in Magnification color effect, a software saturation
+       matrix. It affects the desktop and windowed/borderless games, not exclusive
+       fullscreen, and Windows removes it automatically if Ray Color exits.
+    3. Neither works: backend stays None and the UI explains why.
+    Every call is wrapped so a driver quirk becomes a status message, never a crash."""
+
+    NVIDIA, WINDOWS = "nvidia", "windows"
+    ID_INITIALIZE, ID_UNLOAD = 0x0150E828, 0xD22BDD7E
+    ID_ENUM_DISPLAY, ID_ASSOCIATED_DISPLAY = 0x9ABDD40D, 0x35C29134
+    ID_GET_DVC_EX, ID_SET_DVC_EX = 0x0E45002D, 0x4A82C2B1
+
+    def __init__(self, primary_monitor_name):
+        self.primary_monitor_name = primary_monitor_name
+        self.backend = None
+        self.notice = "Not checked yet."
+        self.original_level = None  # NVIDIA level at launch (restored on exit)
+        self.baseline = VIBRANCE_DEFAULT
+        self.reasons = []
+        self._nv = None
+        self._mag = None
+
+    # ----- detection
+    def probe(self):
+        reasons = []
+        for name, attempt in (("NVIDIA", self._probe_nvidia), ("Windows", self._probe_windows)):
+            try:
+                attempt()
+                return self.backend
+            except Exception as exc:  # any driver/DLL problem simply means "not available"
+                reasons.append(f"{name}: {exc}")
+        self.backend = None
+        self.reasons = reasons  # technical detail, kept for debugging; not shown to users
+        self.notice = ("Digital vibrance is not available here: no NVIDIA driver control was "
+                       "found and Windows did not allow a software color effect. Your GPU "
+                       "control panel may still offer a vibrance or saturation setting.")
+        return None
+
+    def _probe_nvidia(self):
+        bits = ctypes.sizeof(ctypes.c_void_p) * 8
+        dll = ctypes.CDLL("nvapi64.dll" if bits == 64 else "nvapi.dll")
+        query = dll.nvapi_QueryInterface
+        declare(query, ctypes.c_void_p, u32)
+
+        def function(ident, *args):
+            address = query(ident)
+            if not address:
+                raise OSError("driver does not offer this function")
+            return ctypes.CFUNCTYPE(ctypes.c_int, *args)(address)
+
+        if function(self.ID_INITIALIZE)() != 0:
+            raise OSError("NVAPI would not start (no NVIDIA display driver?)")
+        unload = function(self.ID_UNLOAD)
+        try:
+            handle = ctypes.c_void_p()
+            name = self.primary_monitor_name()
+            status = -1
+            if name:
+                status = function(self.ID_ASSOCIATED_DISPLAY, ctypes.c_char_p,
+                                  ctypes.POINTER(ctypes.c_void_p))(
+                    name.encode("ascii", "ignore"), ctypes.byref(handle))
+            if status != 0:  # fall back to the first NVIDIA-driven display
+                status = function(self.ID_ENUM_DISPLAY, u32, ctypes.POINTER(ctypes.c_void_p))(
+                    0, ctypes.byref(handle))
+            if status != 0 or not handle.value:
+                raise OSError("the primary display is not driven by an NVIDIA GPU")
+            get_info = function(self.ID_GET_DVC_EX, ctypes.c_void_p, u32, ctypes.c_void_p)
+            set_info = function(self.ID_SET_DVC_EX, ctypes.c_void_p, u32, ctypes.c_void_p)
+            info = DvcInfoEx(version=ctypes.sizeof(DvcInfoEx) | 0x10000)
+            if get_info(handle, 0, ctypes.byref(info)) != 0 or info.maxLevel <= info.minLevel:
+                raise OSError("the driver does not expose digital vibrance for this display")
+        except Exception:
+            unload()
+            raise
+        self._nv = (handle, set_info, unload, info.minLevel, info.maxLevel, info.defaultLevel)
+        self.original_level = info.currentLevel
+        self.baseline = percent_from_level(info.currentLevel, info.minLevel, info.maxLevel)
+        self.backend = self.NVIDIA
+        self.notice = ("Using NVIDIA Digital Vibrance, the same setting as the NVIDIA control "
+                       "panel. It also applies to exclusive fullscreen games.")
+
+    def _probe_windows(self):
+        mag = ctypes.WinDLL("magnification.dll", use_last_error=True)
+        declare(mag.MagInitialize, wintypes.BOOL)
+        declare(mag.MagUninitialize, wintypes.BOOL)
+        declare(mag.MagSetFullscreenColorEffect, wintypes.BOOL, ctypes.c_void_p)
+        if not mag.MagInitialize():
+            raise OSError("Windows color effects are unavailable")
+        self._mag = mag
+        ok, message = self._set_saturation(1.0)  # prove it works before offering the slider
+        if not ok:
+            mag.MagUninitialize()
+            self._mag = None
+            raise OSError(message)
+        self.baseline = VIBRANCE_DEFAULT
+        self.backend = self.WINDOWS
+        self.notice = ("No NVIDIA driver control found, so a Windows software saturation effect "
+                       "is used. It covers the desktop and windowed or borderless games, not "
+                       "exclusive fullscreen, and affects every monitor.")
+
+    # ----- control
+    def _set_saturation(self, saturation):
+        values = (ctypes.c_float * 25)(*saturation_matrix(saturation))
+        if self._mag.MagSetFullscreenColorEffect(ctypes.byref(values)):
+            return True, ""
+        return False, f"Windows refused the color effect (error {ctypes.get_last_error()})"
+
+    @property
+    def level_range(self):
+        """(lowest, highest) NVIDIA level, or (0, 100) when not on NVIDIA."""
+        return (self._nv[3], self._nv[4]) if self._nv else (0, 100)
+
+    def _set_nvidia_level(self, level):
+        handle, set_info = self._nv[0], self._nv[1]
+        info = DvcInfoEx(version=ctypes.sizeof(DvcInfoEx) | 0x10000, currentLevel=level)
+        status = set_info(handle, 0, ctypes.byref(info))
+        if status != 0:
+            return False, f"The NVIDIA driver refused that value (NVAPI {status})."
+        return True, ""
+
+    def set_percent(self, percent, exact_level=None):
+        """Returns (ok, message). exact_level (NVIDIA only) bypasses percent rounding."""
+        try:
+            if self.backend == self.NVIDIA:
+                level = (exact_level if exact_level is not None
+                         else level_from_percent(percent, *self.level_range))
+                ok, message = self._set_nvidia_level(level)
+                if not ok:
+                    return False, message
+            elif self.backend == self.WINDOWS:
+                ok, message = self._set_saturation(percent_to_saturation(percent))
+                if not ok:
+                    return False, message + "."
+            else:
+                return False, self.notice
+        except Exception as exc:
+            return False, f"Digital vibrance failed ({exc})."
+        return True, f"Digital vibrance {int(percent)}%."
+
+    def restore(self):
+        """Put vibrance back to what it was when Ray Color started."""
+        return self.set_percent(self.baseline, exact_level=self.original_level)
+
+    def close(self):
+        """Release driver resources. Call restore() first if a change is active."""
+        try:
+            if self.backend == self.NVIDIA and self._nv:
+                self._nv[2]()
+            elif self.backend == self.WINDOWS and self._mag:
+                self._mag.MagUninitialize()
+        except Exception:
+            pass
+        self.backend = self._nv = self._mag = None
+
 
 class WinAPI:
-    """Every operating-system call Ray Color makes lives in this class."""
+    """Every operating-system call Ray Color makes lives in this module."""
 
     ENUM_CURRENT, ENUM_REGISTRY = 0xFFFFFFFF, 0xFFFFFFFE
     CDS_TEST = 0x00000002
@@ -266,36 +665,37 @@ class WinAPI:
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self.user, self.gdi, self.kernel = user, gdi, kernel
 
-        def sig(func, result, *args):
-            func.restype, func.argtypes = result, list(args)
-
         H, B, D, I, U = (wintypes.HANDLE, wintypes.BOOL, wintypes.DWORD,
                          ctypes.c_int, wintypes.UINT)
         W = wintypes.HWND
-        sig(user.EnumDisplaySettingsW, B, wintypes.LPCWSTR, D, ctypes.POINTER(DEVMODEW))
-        sig(user.ChangeDisplaySettingsW, wintypes.LONG, ctypes.POINTER(DEVMODEW), D)
-        sig(user.GetSystemMetrics, I, I)
-        sig(user.GetDC, H, W)
-        sig(user.ReleaseDC, I, W, H)
-        sig(user.GetAncestor, W, W, U)
-        sig(user.GetWindowLongW, wintypes.LONG, W, I)
-        sig(user.SetWindowLongW, wintypes.LONG, W, I, wintypes.LONG)
-        sig(user.SetLayeredWindowAttributes, B, W, D, wintypes.BYTE, D)
-        sig(user.SetWindowPos, B, W, W, I, I, I, I, U)
-        sig(user.GetForegroundWindow, W)
-        sig(user.SetForegroundWindow, B, W)
-        sig(user.RegisterHotKey, B, W, I, U, U)
-        sig(user.UnregisterHotKey, B, W, I)
-        sig(user.GetMessageW, B, ctypes.POINTER(wintypes.MSG), W, U, U)
-        sig(user.PeekMessageW, B, ctypes.POINTER(wintypes.MSG), W, U, U, U)
-        sig(user.PostThreadMessageW, B, D, U, wintypes.WPARAM, wintypes.LPARAM)
-        sig(gdi.GetDeviceGammaRamp, B, H, ctypes.c_void_p)
-        sig(gdi.SetDeviceGammaRamp, B, H, ctypes.c_void_p)
-        sig(kernel.CreateMutexW, H, ctypes.c_void_p, B, wintypes.LPCWSTR)
-        sig(kernel.GetCurrentThreadId, D)
+        declare(user.EnumDisplaySettingsW, B, wintypes.LPCWSTR, D, ctypes.POINTER(DEVMODEW))
+        declare(user.ChangeDisplaySettingsW, wintypes.LONG, ctypes.POINTER(DEVMODEW), D)
+        declare(user.GetSystemMetrics, I, I)
+        declare(user.GetDC, H, W)
+        declare(user.ReleaseDC, I, W, H)
+        declare(user.GetAncestor, W, W, U)
+        declare(user.GetWindowLongW, wintypes.LONG, W, I)
+        declare(user.SetWindowLongW, wintypes.LONG, W, I, wintypes.LONG)
+        declare(user.SetLayeredWindowAttributes, B, W, D, wintypes.BYTE, D)
+        declare(user.SetWindowPos, B, W, W, I, I, I, I, U)
+        declare(user.GetForegroundWindow, W)
+        declare(user.SetForegroundWindow, B, W)
+        declare(user.RegisterHotKey, B, W, I, U, U)
+        declare(user.UnregisterHotKey, B, W, I)
+        declare(user.GetMessageW, B, ctypes.POINTER(wintypes.MSG), W, U, U)
+        declare(user.PeekMessageW, B, ctypes.POINTER(wintypes.MSG), W, U, U, U)
+        declare(user.PostThreadMessageW, B, D, U, wintypes.WPARAM, wintypes.LPARAM)
+        declare(user.MonitorFromPoint, H, wintypes.POINT, D)
+        declare(user.GetMonitorInfoW, B, H, ctypes.POINTER(MonitorInfoEx))
+        declare(gdi.GetDeviceGammaRamp, B, H, ctypes.c_void_p)
+        declare(gdi.SetDeviceGammaRamp, B, H, ctypes.c_void_p)
+        declare(kernel.CreateMutexW, H, ctypes.c_void_p, B, wintypes.LPCWSTR)
+        declare(kernel.GetCurrentThreadId, D)
         self._mutex = None
         self._hotkey_thread = None
         self._hotkey_thread_id = 0
+        self.scaling = ScalingControl(user)
+        self.vibrance = VibranceControl(self.primary_monitor_name)
 
     @staticmethod
     def enable_dpi_awareness():
@@ -305,12 +705,32 @@ class WinAPI:
         except (OSError, AttributeError):
             ctypes.WinDLL("user32").SetProcessDPIAware()
 
+    @staticmethod
+    def set_app_id(app_id):
+        """Give the process its own taskbar identity so our icon is shown and grouped."""
+        try:
+            shell = ctypes.WinDLL("shell32")
+            declare(shell.SetCurrentProcessExplicitAppUserModelID, ctypes.c_long,
+                    wintypes.LPCWSTR)
+            shell.SetCurrentProcessExplicitAppUserModelID(app_id)
+        except (OSError, AttributeError):
+            pass
+
     def single_instance(self):
         self._mutex = self.kernel.CreateMutexW(None, False, "Local\\RayColorSingleInstance")
         return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
     def screen_size(self):
         return self.user.GetSystemMetrics(0), self.user.GetSystemMetrics(1)
+
+    def primary_monitor_name(self):
+        """GDI name of the primary monitor, such as \\\\.\\DISPLAY1 (empty if unknown)."""
+        monitor = self.user.MonitorFromPoint(wintypes.POINT(0, 0), 1)  # MONITOR_DEFAULTTOPRIMARY
+        info = MonitorInfoEx()
+        info.cbSize = ctypes.sizeof(MonitorInfoEx)
+        if monitor and self.user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return info.szDevice
+        return ""
 
     # Display modes (primary monitor)
     def _mode(self, index):
@@ -440,93 +860,324 @@ class WinAPI:
 
 # ---------------------------------------------------------------- widgets
 
+_SCALE = 1.0
+
+
+def init_scale(root):
+    """Remember the display scale so every size below can follow Windows DPI scaling."""
+    global _SCALE
+    _SCALE = max(1.0, root.winfo_fpixels("1i") / 96.0)
+
+
+def px(value):
+    return int(round(value * _SCALE))
+
+
 def label(parent, text, size=10, color=TEXT, bold=False, **kw):
     return tk.Label(parent, text=text, bg=parent["bg"], fg=color, anchor="w", justify="left",
-                    font=(FONT, size, "bold" if bold else "normal"), **kw)
+                    font=(FONT_SEMI if bold else FONT, size), **kw)
+
+
+def note(parent, text, color=DIM, size=9, **kw):
+    """Wrapping label. It re-wraps to its own width, so pack it with fill='x'."""
+    widget = label(parent, text, size, color, **kw)
+    widget.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(e.width - 2, 60)))
+    return widget
+
+
+def badge(parent, text, color=MUTED):
+    return tk.Label(parent, text=text, bg=FIELD, fg=color, font=(FONT_SEMI, 8),
+                    padx=px(8), pady=px(2))
+
+
+def style_button(widget, primary=False, selected=False):
+    if primary:
+        base, hover, fg, border, ring = ORANGE, ORANGE_HI, BG, ORANGE, TEXT
+    elif selected:
+        base, hover, fg, border, ring = PURPLE, PURPLE_HI, TEXT, PURPLE_HI, ORANGE_HI
+    else:
+        base, hover, fg, border, ring = FIELD, RAISED, TEXT, BORDER, ORANGE_HI
+    widget.base_color, widget.hover_color = base, hover
+    widget.configure(bg=base, fg=fg, activebackground=hover, activeforeground=fg,
+                     highlightbackground=border, highlightcolor=ring)
 
 
 def button(parent, text, command, primary=False, **kw):
-    base, hover = (ORANGE, ORANGE_HI) if primary else (FIELD, PURPLE)
-    widget = tk.Button(parent, text=text, command=command, bg=base, activebackground=hover,
-                       fg=BG if primary else TEXT, activeforeground=BG if primary else TEXT,
-                       relief="flat", bd=0, padx=14, pady=6, cursor="hand2",
-                       font=(FONT, 10, "bold" if primary else "normal"), **kw)
-    widget.base_color = base
-    widget.bind("<Enter>", lambda _e: widget.configure(bg=hover))
+    widget = tk.Button(parent, text=text, command=command, relief="flat", bd=0,
+                       padx=px(14), pady=px(7), cursor="hand2", highlightthickness=1,
+                       disabledforeground=DIM, font=(FONT_SEMI if primary else FONT, 10), **kw)
+    style_button(widget, primary)
+    widget.bind("<Enter>", lambda _e: str(widget["state"]) != "disabled"
+                and widget.configure(bg=widget.hover_color))
     widget.bind("<Leave>", lambda _e: widget.configure(bg=widget.base_color))
     return widget
 
 
-def card(parent, title):
-    outer = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=PURPLE,
-                     highlightcolor=PURPLE)
-    outer.pack(fill="x", padx=14, pady=7)
-    label(outer, title, 12, ORANGE_HI, True).pack(fill="x", padx=14, pady=(10, 4))
+def card(parent, title, hint=None):
+    """A bordered section. Returns its body frame; body.header holds the title row."""
+    outer = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=BORDER,
+                     highlightcolor=BORDER)
+    outer.pack(fill="x", padx=px(16), pady=(0, px(12)))
+    header = tk.Frame(outer, bg=PANEL)
+    header.pack(fill="x", padx=px(16), pady=(px(14), 0))
+    label(header, title, 11, TEXT, True).pack(side="left")
+    if hint:
+        note(outer, hint).pack(fill="x", padx=px(16), pady=(px(2), 0))
     body = tk.Frame(outer, bg=PANEL)
-    body.pack(fill="x", padx=14, pady=(0, 12))
+    body.pack(fill="x", padx=px(16), pady=(px(10), px(16)))
+    body.header = header
     return body
 
 
-class Slider(tk.Frame):
-    """Orange slider. on_change fires only for user input, never for set()."""
+class LogoMark(tk.Canvas):
+    """The app icon, redrawn with canvas primitives so it stays sharp at any DPI."""
 
-    def __init__(self, parent, text, low, high, step, value, on_change, scale=1.0):
+    def __init__(self, parent):
+        size = px(38)
+        super().__init__(parent, width=size, height=size, bg=parent["bg"], highlightthickness=0)
+        c, ring, tick = size / 2, size * 0.25, size * 0.38
+        self.create_rectangle(1, 1, size - 1, size - 1, fill="#2A1A4C", outline=PURPLE_HI)
+        self.create_oval(c - ring, c - ring, c + ring, c + ring, outline=ORANGE_HI,
+                         width=max(2, px(2)))
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            self.create_line(c + dx * size * 0.10, c + dy * size * 0.10, c + dx * tick,
+                             c + dy * tick, fill=ORANGE_HI, width=max(2, px(2)))
+        dot = max(1.5, size * 0.045)
+        self.create_oval(c - dot, c - dot, c + dot, c + dot, fill=ORANGE_HI, outline="")
+
+
+class Switch(tk.Frame):
+    """On/off toggle with a caption. Bound to a tk.BooleanVar; command fires on user clicks."""
+
+    def __init__(self, parent, text, variable, command=None, hint=None):
+        super().__init__(parent, bg=parent["bg"])
+        self.variable, self.command, self.enabled = variable, command, True
+        self.w, self.h = px(40), px(22)
+        self.canvas = tk.Canvas(self, width=self.w, height=self.h, bg=self["bg"], bd=0,
+                                highlightthickness=2, highlightbackground=self["bg"],
+                                highlightcolor=ORANGE_HI, takefocus=1, cursor="hand2")
+        self.canvas.pack(side="left")
+        words = tk.Frame(self, bg=self["bg"])
+        words.pack(side="left", fill="x", expand=True, padx=(px(10), 0))
+        self.caption = label(words, text, 10, TEXT)
+        self.caption.pack(fill="x")
+        if hint:
+            note(words, hint).pack(fill="x")
+        for widget in (self.canvas, self.caption):
+            widget.bind("<Button-1>", self._toggle)
+        self.canvas.bind("<space>", self._toggle)
+        self.canvas.bind("<Return>", self._toggle)
+        variable.trace_add("write", lambda *_a: self.redraw())
+        self.redraw()
+
+    def set_enabled(self, enabled):
+        self.enabled = enabled
+        self.canvas.configure(cursor="hand2" if enabled else "arrow",
+                              takefocus=1 if enabled else 0)
+        self.caption.configure(fg=TEXT if enabled else DIM)
+        self.redraw()
+
+    def _toggle(self, _event=None):
+        if not self.enabled:
+            return "break"
+        self.canvas.focus_set()
+        self.variable.set(not self.variable.get())
+        if self.command:
+            self.command()
+        return "break"
+
+    def redraw(self):
+        c, on = self.canvas, self.variable.get()
+        c.delete("all")
+        off_fill = FIELD if self.enabled else PANEL
+        track = (ORANGE if self.enabled else DIM) if on else off_fill
+        edge = track if on else BORDER
+        o = 3  # canvas highlight ring takes 2px; keep the pill inside it
+        w, h = self.w, self.h
+        c.create_oval(o, o, h - 1, h - 1, fill=track, outline=edge)
+        c.create_oval(w - h + 1, o, w - 1, h - 1, fill=track, outline=edge)
+        c.create_rectangle(h / 2, o, w - h / 2 + 1, h - 1, fill=track, outline=track)
+        c.create_line(h / 2, o, w - h / 2, o, fill=edge)
+        c.create_line(h / 2, h - 1, w - h / 2, h - 1, fill=edge)
+        r = (h - 1 - o) / 2 - px(3)
+        cx = (w - h / 2 - 1) if on else (h / 2 + 1)
+        cy = (h - 1 + o) / 2
+        c.create_oval(cx - r, cy - r, cx + r, cy + r, outline="",
+                      fill=BG if on else (MUTED if self.enabled else DIM))
+
+
+class Segmented(tk.Frame):
+    """A row of mutually exclusive options."""
+
+    def __init__(self, parent, options, value, command):
+        super().__init__(parent, bg=BORDER, padx=1, pady=1)
+        self.command, self.value, self.buttons = command, value, {}
+        for column, option in enumerate(options):
+            widget = tk.Button(self, text=option, relief="flat", bd=0, padx=px(10),
+                               pady=px(7), cursor="hand2", highlightthickness=1,
+                               font=(FONT, 10), command=lambda o=option: self._pick(o))
+            widget.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 1, 0))
+            self.columnconfigure(column, weight=1, uniform="segment")
+            widget.bind("<Enter>", lambda _e, w=widget: w.configure(bg=w.hover_color))
+            widget.bind("<Leave>", lambda _e, w=widget: w.configure(bg=w.base_color))
+            self.buttons[option] = widget
+        self.set(value)
+
+    def set(self, value):
+        self.value = value
+        for option, widget in self.buttons.items():
+            style_button(widget, selected=option == value)
+            widget.configure(highlightbackground=widget.base_color,
+                             font=(FONT_SEMI if option == value else FONT, 10))
+
+    def _pick(self, option):
+        self.set(option)
+        self.command(option)
+
+
+class Slider(tk.Frame):
+    """Orange slider with a value pill. on_change fires only for user input, never for set().
+
+    default: draws a small tick and lets a double-click reset the value.
+    fmt: turns the value into the text shown in the pill."""
+
+    def __init__(self, parent, text, low, high, step, value, on_change, fmt=None, default=None):
         super().__init__(parent, bg=parent["bg"])
         self.low, self.high, self.step, self.on_change = low, high, step, on_change
-        self.pad = int(9 * scale)
+        self.default, self.enabled = default, True
+        self.fmt = fmt or ((lambda v: f"{v:.2f}") if step < 1 else str)
+        self.pad = px(10)
         top = tk.Frame(self, bg=self["bg"])
         top.pack(fill="x")
-        label(top, text, 10, MUTED).pack(side="left")
-        self.readout = label(top, "", 10, TEXT, True)
+        self.caption = label(top, text, 10, MUTED)
+        self.caption.pack(side="left")
+        self.readout = tk.Label(top, bg=FIELD, fg=ORANGE_HI, font=(FONT_SEMI, 10), width=6,
+                                padx=px(6), pady=px(1))
         self.readout.pack(side="right")
-        self.canvas = tk.Canvas(self, height=self.pad * 2 + 4, bg=self["bg"],
-                                highlightthickness=0, takefocus=1, cursor="hand2")
-        self.canvas.pack(fill="x")
-        self.canvas.bind("<Configure>", lambda _e: self.redraw())
-        self.canvas.bind("<Button-1>", self._click)
-        self.canvas.bind("<B1-Motion>", self._click)
-        self.canvas.bind("<Left>", lambda _e: self._user(self.value - self.step))
-        self.canvas.bind("<Right>", lambda _e: self._user(self.value + self.step))
-        self.canvas.bind("<FocusIn>", lambda _e: self.redraw())
-        self.canvas.bind("<FocusOut>", lambda _e: self.redraw())
+        self.canvas = tk.Canvas(self, height=px(34), bg=self["bg"], highlightthickness=0,
+                                takefocus=1, cursor="hand2")
+        self.canvas.pack(fill="x", pady=(px(2), 0))
+        c = self.canvas
+        c.bind("<Configure>", lambda _e: self.redraw())
+        c.bind("<Button-1>", self._click)
+        c.bind("<B1-Motion>", self._click)
+        c.bind("<Double-Button-1>", self._reset)
+        c.bind("<FocusIn>", lambda _e: self.redraw())
+        c.bind("<FocusOut>", lambda _e: self.redraw())
+        for key, delta in (("<Left>", -1), ("<Down>", -1), ("<Right>", 1), ("<Up>", 1),
+                           ("<Prior>", 10), ("<Next>", -10)):
+            c.bind(key, lambda _e, d=delta: self._user(self.value + d * self.step))
+        c.bind("<Home>", lambda _e: self._user(self.low))
+        c.bind("<End>", lambda _e: self._user(self.high))
         self.set(value)
 
     def set(self, value):
         value = clamp(value, self.low, self.high)
         value = round(round(value / self.step) * self.step, 2)
         self.value = value if self.step < 1 else int(value)
-        self.readout.configure(text=f"{self.value:.2f}" if self.step < 1 else str(self.value))
+        self.readout.configure(text=self.fmt(self.value))
         self.redraw()
+
+    def set_enabled(self, enabled):
+        self.enabled = enabled
+        self.caption.configure(fg=MUTED if enabled else DIM)
+        self.readout.configure(fg=ORANGE_HI if enabled else DIM)
+        self.canvas.configure(cursor="hand2" if enabled else "arrow", takefocus=1 if enabled else 0)
+        self.redraw()
+
+    def _x(self, value, width):
+        return self.pad + (width - 2 * self.pad) * (value - self.low) / (self.high - self.low)
 
     def redraw(self):
         c = self.canvas
         c.delete("all")
-        width, mid = max(c.winfo_width(), 40), self.pad + 2
-        x = self.pad + (width - 2 * self.pad) * (self.value - self.low) / (self.high - self.low)
-        c.create_line(self.pad, mid, width - self.pad, mid, fill=FIELD, width=6, capstyle="round")
-        c.create_line(self.pad, mid, x, mid, fill=ORANGE, width=6, capstyle="round")
-        ring = TEXT if c.focus_displayof() == c else PURPLE_HI
-        r = self.pad - 1
-        c.create_oval(x - r, mid - r, x + r, mid + r, fill=ORANGE_HI, outline=ring, width=2)
+        width = max(c.winfo_width(), px(60))
+        mid = px(14)
+        track, x = px(4), self._x(self.value, width)
+        live = self.enabled
+        c.create_line(self.pad, mid, width - self.pad, mid, fill="#44326B", width=track,
+                      capstyle="round")
+        c.create_line(self.pad, mid, x, mid, fill=ORANGE if live else DIM, width=track,
+                      capstyle="round")
+        if self.default is not None:  # small notch under the track marks the starting value
+            tick = self._x(self.default, width)
+            c.create_line(tick, mid + px(7), tick, mid + px(12), fill=MUTED, width=2)
+        r = px(8)
+        if live and c.focus_displayof() == c:
+            c.create_oval(x - r - px(4), mid - r - px(4), x + r + px(4), mid + r + px(4),
+                          outline=PURPLE_HI, width=2)
+        c.create_oval(x - r, mid - r, x + r, mid + r, fill=TEXT if live else MUTED,
+                      outline=ORANGE if live else BORDER, width=px(2))
 
     def _click(self, event):
+        if not self.enabled:
+            return
         self.canvas.focus_set()
         span = max(self.canvas.winfo_width() - 2 * self.pad, 1)
         fraction = clamp((event.x - self.pad) / span, 0.0, 1.0)
         self._user(self.low + fraction * (self.high - self.low))
 
+    def _reset(self, _event):
+        if self.enabled and self.default is not None:
+            self._user(self.default)
+
     def _user(self, value):
+        if not self.enabled:
+            return
         before = self.value
         self.set(value)
         if self.value != before:
             self.on_change(self.value)
 
 
+class ThinScrollbar(tk.Canvas):
+    """Slim dark scrollbar (the native one ignores the theme)."""
+
+    def __init__(self, parent, command):
+        super().__init__(parent, width=px(10), bg=BG, highlightthickness=0, bd=0)
+        self.command, self.first, self.last, self.grab = command, 0.0, 1.0, 0
+        self.bind("<Configure>", lambda _e: self.redraw())
+        self.bind("<Button-1>", self._press)
+        self.bind("<B1-Motion>", self._drag)
+
+    def set(self, first, last):
+        self.first, self.last = float(first), float(last)
+        self.redraw()
+
+    def _thumb(self):
+        height = max(self.winfo_height(), 1)
+        top, bottom = self.first * height, self.last * height
+        if bottom - top < px(28):
+            bottom = top + px(28)
+        return top, bottom, height
+
+    def redraw(self):
+        self.delete("all")
+        if self.last - self.first >= 0.999:
+            return
+        top, bottom, _height = self._thumb()
+        x = self.winfo_width() / 2
+        self.create_line(x, top + px(3), x, bottom - px(3), fill="#4A3873", width=px(4),
+                         capstyle="round")
+
+    def _press(self, event):
+        top, bottom, height = self._thumb()
+        if top <= event.y <= bottom:
+            self.grab = event.y - top
+        else:  # jump so the thumb centers on the click
+            self.grab = (bottom - top) / 2
+            self._drag(event)
+
+    def _drag(self, event):
+        _top, _bottom, height = self._thumb()
+        self.command("moveto", clamp((event.y - self.grab) / height, 0.0, 1.0))
+
+
 class ScrollPage(tk.Frame):
     def __init__(self, parent):
         super().__init__(parent, bg=BG)
-        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0)
-        bar = tk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, yscrollincrement=px(30))
+        bar = ThinScrollbar(self, self.canvas.yview)
         self.body = tk.Frame(self.canvas, bg=BG)
         window = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
         self.canvas.configure(yscrollcommand=bar.set)
@@ -535,10 +1186,49 @@ class ScrollPage(tk.Frame):
         self.body.bind("<Configure>", lambda _e: self.canvas.configure(
             scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(window, width=e.width))
+        tk.Frame(self.body, bg=BG, height=px(14)).pack()  # top breathing room
 
     def scroll(self, event):
         if self.body.winfo_reqheight() > self.canvas.winfo_height():
             self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+
+class ScalingDiagram(tk.Canvas):
+    """Two mini screens: the picture with black bars versus stretched to fill the panel."""
+
+    def __init__(self, parent):
+        super().__init__(parent, height=px(112), bg=parent["bg"], highlightthickness=0)
+        self.image_aspect, self.screen_aspect, self.stretched = 4 / 3, 16 / 9, False
+        self.bind("<Configure>", lambda _e: self.redraw())
+
+    def show(self, image_aspect, screen_aspect, stretched):
+        self.image_aspect, self.screen_aspect, self.stretched = image_aspect, screen_aspect, stretched
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        total = self.winfo_width()
+        if total < px(120):
+            return
+        half = (total - px(20)) // 2
+        screen_h = min(px(88), int(half / self.screen_aspect))
+        screen_w = int(screen_h * self.screen_aspect)
+        panels = (("Native 1:1 / aspect kept", False), ("Stretched", True))
+        for index, (title, stretch) in enumerate(panels):
+            left = index * (half + px(20)) + (half - screen_w) // 2
+            active = stretch == self.stretched
+            edge = ORANGE if active else BORDER
+            self.create_rectangle(left, 0, left + screen_w, screen_h, fill="#0A0612",
+                                  outline=edge, width=2 if active else 1)
+            fit_w = min(screen_w - 2, int(screen_h * self.image_aspect))
+            image_w = screen_w - 2 if stretch else fit_w
+            x0 = left + (screen_w - image_w) // 2
+            self.create_rectangle(x0, 2, x0 + image_w, screen_h - 1, fill="#3A2370", outline="")
+            cx, cy, r = x0 + image_w / 2, screen_h / 2, screen_h * 0.28
+            rx = r * (image_w / fit_w) if stretch else r  # a circle becomes an ellipse
+            self.create_oval(cx - rx, cy - r, cx + rx, cy + r, fill=ORANGE_HI, outline="")
+            self.create_text(left + screen_w / 2, screen_h + px(14), text=title,
+                             fill=TEXT if active else DIM, font=(FONT_SEMI if active else FONT, 9))
 
 
 # ---------------------------------------------------------------- application
@@ -550,68 +1240,86 @@ class RayColorApp:
     def __init__(self, root, api):
         self.root, self.api = root, api
         self.config = merge_config(read_json(CONFIG_PATH))
-        self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        init_scale(root)
         self.overlay = None
         self.overlay_canvas = None
         self.crosshair_on = False
         self.resolution_changed = False
         self.colors_changed = False
+        self.vibrance_changed = False
         self.confirm_window = None
         self.closed = False
-        self.save_job = self.color_job = self.confirm_job = None
+        self.native_size = None
+        self.save_job = self.color_job = self.confirm_job = self.vibrance_job = None
         self.events = queue.Queue()
 
         self._load_original_ramp()
+        self._probe_vibrance()
         self._build_ui()
 
         failed = api.start_hotkeys(self.HOTKEYS, self.events)
         root.bind("<F8>", lambda _e: self.toggle_crosshair())
+        for number, name in enumerate(self.pages, 1):
+            root.bind(f"<Control-Key-{number}>", lambda _e, n=name: self.show_page(n))
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.bind_all("<MouseWheel>", self._wheel)
         atexit.register(self.cleanup)
         if failed:
-            self.status("Hotkey already used by another app: " + ", ".join(failed))
+            self.status("Hotkey already used by another app: " + ", ".join(failed), "warn")
         if self.config["color"]["apply_on_start"]:
             self.apply_colors()
+            self.apply_vibrance()
         self._poll_events()
         self._keep_overlay()
 
     # ----- layout
-    def px(self, value):
-        return int(value * self.scale)
+    def _set_icon(self):
+        try:  # window, title bar, taskbar and Alt+Tab; also inherited by dialogs
+            self.root.iconbitmap(default=str(resource_path("ray_color.ico")))
+        except tk.TclError:
+            pass  # a missing icon must never stop the app
 
     def _build_ui(self):
         root = self.root
         root.title(APP_NAME)
         root.configure(bg=BG)
+        self._set_icon()
         screen_w, screen_h = self.api.screen_size()
-        width = min(self.px(680), screen_w - 40)
-        height = min(self.px(740), screen_h - 90)
+        width = min(px(720), screen_w - 40)
+        height = min(px(820), screen_h - 90)
         root.geometry(f"{width}x{height}")
-        root.minsize(min(self.px(520), width), min(self.px(420), height))
+        root.minsize(min(px(560), width), min(px(460), height))
 
         header = tk.Frame(root, bg=PANEL)
         header.pack(fill="x")
-        label(header, APP_NAME, 22, TEXT, True).pack(side="left", padx=16, pady=8)
-        label(header, "desktop comfort utility", 10, MUTED).pack(side="left", pady=(14, 8))
-        tk.Frame(root, bg=PURPLE_HI, height=3).pack(fill="x")
+        LogoMark(header).pack(side="left", padx=(px(18), px(12)), pady=px(12))
+        titles = tk.Frame(header, bg=PANEL)
+        titles.pack(side="left", pady=px(10))
+        label(titles, APP_NAME, 18, TEXT, True).pack(anchor="w")
+        label(titles, "Crosshair, resolution and display color utility", 9, DIM).pack(anchor="w")
+        tk.Frame(root, bg=BORDER, height=1).pack(fill="x")
 
         tabs = tk.Frame(root, bg=BG)
-        tabs.pack(fill="x", padx=14, pady=(10, 2))
+        tabs.pack(fill="x", padx=px(10), pady=(px(6), 0))
+        tk.Frame(root, bg=BORDER, height=1).pack(fill="x")
 
         # Footer is packed before the pages so it can never be squeezed off screen.
         footer = tk.Frame(root, bg=PANEL)
         footer.pack(side="bottom", fill="x")
-        self.status_label = label(footer, "Ready.", 9, ORANGE_HI)
-        self.status_label.pack(fill="x", padx=14, pady=(6, 2))
-        note = label(footer, DISCLAIMER, 8, MUTED)
-        note.pack(fill="x", padx=14, pady=(0, 8))
-        for widget in (self.status_label, note):
-            widget.bind("<Configure>", lambda e: e.widget.configure(wraplength=e.width - 4))
+        tk.Frame(footer, bg=BORDER, height=1).pack(fill="x")
+        line = tk.Frame(footer, bg=PANEL)
+        line.pack(fill="x", padx=px(16), pady=(px(8), px(2)))
+        self.status_dot = tk.Canvas(line, width=px(10), height=px(10), bg=PANEL,
+                                    highlightthickness=0)
+        self.status_dot.pack(side="left", padx=(0, px(8)), pady=(px(3), 0), anchor="n")
+        self.status_label = note(line, "Ready.", TEXT, 10)
+        self.status_label.pack(side="left", fill="x", expand=True)
+        note(footer, DISCLAIMER, DIM, 8).pack(fill="x", padx=px(16), pady=(0, px(8)))
+        self.status("Ready.")
 
         holder = tk.Frame(root, bg=BG)
         holder.pack(fill="both", expand=True)
-        self.pages, self.tab_buttons = {}, {}
+        self.pages, self.tab_buttons, self.tab_lines = {}, {}, {}
         builders = (("Crosshair", self._build_crosshair),
                     ("Resolution", self._build_resolution),
                     ("Display Colors", self._build_colors))
@@ -620,30 +1328,42 @@ class RayColorApp:
             page.place(relwidth=1, relheight=1)
             builder(page.body)
             self.pages[name] = page
-            tab = button(tabs, name, lambda n=name: self.show_page(n))
-            tab.pack(side="left", padx=(0, 6))
-            self.tab_buttons[name] = tab
+            cell = tk.Frame(tabs, bg=BG)
+            cell.pack(side="left", padx=(0, px(4)))
+            tab = tk.Button(cell, text=name, command=lambda n=name: self.show_page(n),
+                            relief="flat", bd=0, bg=BG, activebackground=BG, fg=MUTED,
+                            activeforeground=TEXT, padx=px(14), pady=px(8), cursor="hand2",
+                            highlightthickness=1, highlightbackground=BG,
+                            highlightcolor=ORANGE_HI, font=(FONT_SEMI, 10))
+            tab.pack()
+            underline = tk.Frame(cell, bg=BG, height=px(3))
+            underline.pack(fill="x")
+            tab.bind("<Enter>", lambda _e, n=name: self.tab_buttons[n].configure(fg=TEXT))
+            tab.bind("<Leave>", lambda _e, n=name: self._tab_color(n))
+            self.tab_buttons[name], self.tab_lines[name] = tab, underline
         self.show_page("Crosshair")
+
+    def _tab_color(self, name):
+        active = self.pages[name] is self.current_page
+        self.tab_buttons[name].configure(fg=TEXT if active else MUTED)
 
     def show_page(self, name):
         self.current_page = self.pages[name]
         self.current_page.tkraise()
-        for key, tab in self.tab_buttons.items():
-            tab.base_color = PURPLE if key == name else FIELD
-            tab.configure(bg=tab.base_color)
+        for key in self.pages:
+            self.tab_lines[key].configure(bg=ORANGE if key == name else BG)
+            self._tab_color(key)
 
     def _wheel(self, event):
         if str(event.widget).startswith(str(self.current_page)):
             self.current_page.scroll(event)
 
-    def status(self, message):
+    def status(self, message, level="info"):
         self.status_label.configure(text=message)
-
-    def _check(self, parent, text, variable, command):
-        return tk.Checkbutton(parent, text=text, variable=variable, command=command,
-                              bg=parent["bg"], fg=TEXT, activebackground=parent["bg"],
-                              activeforeground=ORANGE_HI, selectcolor=FIELD,
-                              highlightthickness=0, font=(FONT, 10), anchor="w")
+        self.status_dot.delete("all")
+        size = px(10)
+        self.status_dot.create_oval(1, 1, size - 1, size - 1, fill=STATUS_COLORS[level],
+                                    outline="")
 
     def schedule_save(self):
         if self.save_job:
@@ -654,55 +1374,57 @@ class RayColorApp:
         self.save_job = None
         self.config["resolution"]["notes"] = self.notes.get("1.0", "end-1c")
         if not write_json(CONFIG_PATH, self.config):
-            self.status(f"Could not save settings to {CONFIG_PATH}")
+            self.status(f"Could not save settings to {CONFIG_PATH}", "warn")
 
     # ----- crosshair
     def _build_crosshair(self, page):
         cfg = self.config["crosshair"]
         body = card(page, "Crosshair overlay")
+        self.overlay_badge = badge(body.header, "OFF")
+        self.overlay_badge.pack(side="right")
         self.toggle_button = button(body, "Turn crosshair ON", self.toggle_crosshair, True)
         self.toggle_button.pack(fill="x")
-        label(body, "Hotkeys: Ctrl+Alt+X anywhere, F8 in this window. Visible over desktop, "
-                    "windowed and borderless apps, not exclusive fullscreen.", 9, MUTED,
-              wraplength=self.px(560)).pack(fill="x", pady=(6, 0))
+        note(body, "Hotkeys: Ctrl+Alt+X anywhere, F8 in this window. Visible over desktop, "
+                   "windowed and borderless apps, not exclusive fullscreen.").pack(
+            fill="x", pady=(px(8), 0))
 
         body = card(page, "Shape and preview")
-        self.preview = tk.Canvas(body, width=self.px(180), height=self.px(160), bg=BG,
-                                 highlightthickness=1, highlightbackground=FIELD)
-        self.preview.pack(side="right", padx=(10, 0))
-        self.shape_var = tk.StringVar(value=cfg["shape"])
-        for shape in SHAPES:
-            tk.Radiobutton(body, text=shape, value=shape, variable=self.shape_var,
-                           command=lambda: self.set_cross("shape", self.shape_var.get()),
-                           bg=PANEL, fg=TEXT, activebackground=PANEL, activeforeground=ORANGE_HI,
-                           selectcolor=FIELD, highlightthickness=0, anchor="w",
-                           font=(FONT, 10)).pack(fill="x")
+        self.preview = tk.Canvas(body, height=px(150), bg="#0D0817", highlightthickness=1,
+                                 highlightbackground=BORDER)
+        self.preview.pack(fill="x")
+        self.preview.bind("<Configure>", lambda _e: self.refresh_preview())
+        self.shape_control = Segmented(body, SHAPES, cfg["shape"],
+                                       lambda value: self.set_cross("shape", value))
+        self.shape_control.pack(fill="x", pady=(px(12), 0))
         self.outline_var = tk.BooleanVar(value=cfg["outline"])
-        self._check(body, "Black outline", self.outline_var,
-                    lambda: self.set_cross("outline", self.outline_var.get())).pack(fill="x",
-                                                                                   pady=(8, 0))
+        Switch(body, "Black outline", self.outline_var,
+               lambda: self.set_cross("outline", self.outline_var.get()),
+               "Keeps the crosshair readable on bright scenes.").pack(fill="x", pady=(px(12), 0))
 
-        body = card(page, "Dimensions")
+        body = card(page, "Dimensions", "Double-click a slider to jump back to its starting value.")
         for key, (text, low, high, step) in CROSS_RANGES.items():
             Slider(body, text, low, high, step, cfg[key],
-                   lambda value, k=key: self.set_cross(k, value), self.scale).pack(fill="x", pady=3)
+                   lambda value, k=key: self.set_cross(k, value),
+                   default=DEFAULT_CONFIG["crosshair"][key]).pack(fill="x", pady=px(4))
 
         body = card(page, "Color")
         grid = tk.Frame(body, bg=PANEL)
         grid.pack(fill="x")
+        self.swatch_buttons = {}
         for index, (color, name) in enumerate(SWATCHES):
-            swatch = tk.Button(grid, text=name, bg=color, activebackground=color,
-                               fg="#FFFFFF" if color in ("#9333EA", "#FF0000") else "#000000",
-                               relief="flat", bd=0, cursor="hand2", font=(FONT, 9), pady=4,
-                               command=lambda c=color: self.set_cross("color", c))
-            swatch.grid(row=index // 5, column=index % 5, sticky="ew", padx=2, pady=2)
+            chip = tk.Button(grid, text=" ", bg=color, activebackground=color, relief="flat",
+                             bd=0, cursor="hand2", pady=px(7), highlightthickness=2,
+                             highlightbackground=PANEL, highlightcolor=ORANGE_HI,
+                             command=lambda c=color, n=name: self.pick_swatch(c, n))
+            chip.grid(row=index // 5, column=index % 5, sticky="ew", padx=px(3), pady=px(3))
+            self.swatch_buttons[color] = chip
         for column in range(5):
             grid.columnconfigure(column, weight=1, uniform="swatch")
         row = tk.Frame(body, bg=PANEL)
-        row.pack(fill="x", pady=(8, 0))
+        row.pack(fill="x", pady=(px(10), 0))
         button(row, "Custom color...", self.pick_color).pack(side="left")
-        self.color_chip = tk.Label(row, width=12, font=(FONT, 9, "bold"))
-        self.color_chip.pack(side="left", padx=10, fill="y")
+        self.color_chip = tk.Label(row, width=12, font=(FONT_SEMI, 9), pady=px(5))
+        self.color_chip.pack(side="left", padx=px(12), fill="y")
         self.refresh_preview()
 
     def set_cross(self, key, value):
@@ -710,6 +1432,10 @@ class RayColorApp:
         self.refresh_preview()
         self.draw_overlay()
         self.schedule_save()
+
+    def pick_swatch(self, color, name):
+        self.set_cross("color", color)
+        self.status(f"Crosshair color: {name}.", "ok")
 
     def pick_color(self):
         _rgb, hex_color = colorchooser.askcolor(self.config["crosshair"]["color"],
@@ -719,13 +1445,27 @@ class RayColorApp:
 
     def refresh_preview(self):
         cfg = self.config["crosshair"]
-        self.preview.delete("all")
-        center_x, center_y = self.px(90), self.px(80)
-        draw_crosshair(self.preview, 0, cfg)
-        self.preview.move("all", center_x, center_y)
+        canvas = self.preview
+        canvas.delete("all")
+        width, height = max(canvas.winfo_width(), px(100)), max(canvas.winfo_height(), px(100))
+        grid = px(22)
+        for x in range(0, width, grid):
+            canvas.create_line(x, 0, x, height, fill="#171027", tags="grid")
+        for y in range(0, height, grid):
+            canvas.create_line(0, y, width, y, fill="#171027", tags="grid")
+        canvas.create_line(width // 2, 0, width // 2, height, fill="#241A3A", tags="grid")
+        canvas.create_line(0, height // 2, width, height // 2, fill="#241A3A", tags="grid")
+        draw_crosshair(canvas, 0, cfg)
+        for item in canvas.find_all():
+            if "grid" not in canvas.gettags(item):
+                canvas.move(item, width // 2, height // 2)
         if hasattr(self, "color_chip"):
-            self.color_chip.configure(text=cfg["color"].upper(), bg=cfg["color"], fg="#000000"
-                                      if cfg["color"].upper() != "#000000" else "#FFFFFF")
+            color = cfg["color"]
+            self.color_chip.configure(text=color.upper(), bg=color, fg="#000000"
+                                      if color.upper() != "#000000" else "#FFFFFF")
+            for swatch, chip in self.swatch_buttons.items():
+                chip.configure(highlightbackground=TEXT if swatch.lower() == color.lower()
+                               else PANEL)
 
     def toggle_crosshair(self):
         self.crosshair_on = not self.crosshair_on
@@ -748,7 +1488,10 @@ class RayColorApp:
             self.overlay.withdraw()
         text = "Turn crosshair OFF" if self.crosshair_on else "Turn crosshair ON"
         self.toggle_button.configure(text=text)
-        self.status(f"Crosshair {'on' if self.crosshair_on else 'off'}.")
+        self.overlay_badge.configure(text="ON" if self.crosshair_on else "OFF",
+                                     fg=OK if self.crosshair_on else MUTED)
+        self.status(f"Crosshair {'on' if self.crosshair_on else 'off'}.",
+                    "ok" if self.crosshair_on else "info")
 
     def overlay_geometry(self):
         cfg = self.config["crosshair"]
@@ -780,45 +1523,86 @@ class RayColorApp:
     # ----- resolution
     def _build_resolution(self, page):
         cfg = self.config["resolution"]
-        body = card(page, "Display mode (primary monitor)")
-        self.mode_label = label(body, "", 10, MUTED)
-        self.mode_label.pack(fill="x")
+        body = card(page, "Display mode", "Primary monitor. Changes are temporary and are also "
+                                          "undone when you exit Ray Color.")
+        stats = tk.Frame(body, bg=PANEL)
+        stats.pack(fill="x")
+        values = []
+        for column, title in enumerate(("CURRENT", "NATIVE (Windows setting)")):
+            cell = tk.Frame(stats, bg=PANEL)
+            cell.grid(row=0, column=column, sticky="w", padx=(0, px(28)))
+            label(cell, title, 8, DIM, True).pack(fill="x")
+            value = label(cell, "", 11, TEXT, True)
+            value.pack(fill="x")
+            values.append(value)
+        self.current_value, self.native_value = values
         button(body, "Revert to Native Resolution", self.revert_resolution, True).pack(
-            fill="x", pady=(8, 0))
-        label(body, "Emergency hotkey: Ctrl+Alt+N. Changes are temporary and are also undone "
-                    "when you exit Ray Color.", 9, MUTED, wraplength=self.px(560)).pack(
-            fill="x", pady=(6, 0))
+            fill="x", pady=(px(12), 0))
+        note(body, "Emergency hotkey: Ctrl+Alt+N (works even if the screen looks wrong). "
+                   "It also puts scaling back.").pack(fill="x", pady=(px(8), 0))
 
         body = card(page, "Choose a resolution")
         presets = tk.Frame(body, bg=PANEL)
         presets.pack(fill="x")
+        self.preset_buttons = {}
         for index, (w, h) in enumerate(RES_PRESETS):
             text = f"{w}x{h}  {aspect_text(w, h).split()[0]}"
-            button(presets, text, lambda a=w, b=h: self.select_resolution(a, b)).grid(
-                row=index // 3, column=index % 3, sticky="ew", padx=2, pady=2)
+            widget = button(presets, text, lambda a=w, b=h: self.select_resolution(a, b))
+            widget.grid(row=index // 3, column=index % 3, sticky="ew", padx=px(3), pady=px(3))
+            self.preset_buttons[(w, h)] = widget
         for column in range(3):
             presets.columnconfigure(column, weight=1, uniform="preset")
 
         row = tk.Frame(body, bg=PANEL)
-        row.pack(fill="x", pady=(10, 4))
+        row.pack(fill="x", pady=(px(12), px(4)))
         self.width_var = tk.StringVar(value=str(cfg["width"]))
         self.height_var = tk.StringVar(value=str(cfg["height"]))
-        for text, variable in (("Width", self.width_var), ("Height", self.height_var)):
-            label(row, text, 10, MUTED).pack(side="left", padx=(0, 4))
+        for index, (text, variable) in enumerate((("Width", self.width_var),
+                                                  ("Height", self.height_var))):
+            if index:
+                label(row, "x", 11, DIM).pack(side="left", padx=(0, px(10)))
+            label(row, text, 10, MUTED).pack(side="left", padx=(0, px(6)))
             tk.Entry(row, textvariable=variable, width=7, bg=FIELD, fg=TEXT,
                      insertbackground=ORANGE, relief="flat", font=(FONT, 11),
-                     highlightthickness=1, highlightbackground=PURPLE,
-                     highlightcolor=ORANGE).pack(side="left", padx=(0, 12), ipady=3)
+                     highlightthickness=1, highlightbackground=BORDER,
+                     highlightcolor=ORANGE).pack(side="left", padx=(0, px(10)), ipady=px(4))
         self.aspect_label = label(body, "", 11, ORANGE_HI, True)
-        self.aspect_label.pack(fill="x", pady=4)
+        self.aspect_label.pack(fill="x", pady=(px(4), px(8)))
         self.width_var.trace_add("write", lambda *_a: self.update_aspect())
         self.height_var.trace_add("write", lambda *_a: self.update_aspect())
         self.confirm_var = tk.BooleanVar(value=cfg["confirm"])
-        self._check(body, "Auto-revert after 10 seconds unless I confirm (recommended)",
-                    self.confirm_var, self.set_confirm).pack(fill="x")
-        button(body, "Test and Apply", self.apply_resolution, True).pack(fill="x", pady=(8, 0))
+        Switch(body, "Auto-revert after 10 seconds unless I confirm", self.confirm_var,
+               self.set_confirm, "Recommended: a wrong mode can never leave you stuck.").pack(
+            fill="x")
+        button(body, "Test and Apply", self.apply_resolution, True).pack(fill="x",
+                                                                         pady=(px(12), 0))
 
-        body = card(page, "Stretched look: set GPU scaling (no game files touched)")
+        body = card(page, "Stretched scaling",
+                    "Fill the whole screen with a lower or 4:3 resolution instead of black bars.")
+        self.stretch_badge = badge(body.header, "CHECKING")
+        self.stretch_badge.pack(side="right")
+        self.stretch_var = tk.BooleanVar(value=False)
+        self.stretch_switch = Switch(body, "Stretch the image to fill the screen",
+                                     self.stretch_var, self.toggle_stretch,
+                                     "Applied right away and again after every resolution change.")
+        self.stretch_switch.pack(fill="x")
+        self.diagram = ScalingDiagram(body)
+        self.diagram.pack(fill="x", pady=(px(14), 0))
+        self.stretch_info = note(body, "", ORANGE_HI, 10)
+        self.stretch_info.pack(fill="x", pady=(px(6), 0))
+        note(body, "How it works: at your screen's native resolution every pixel is shown 1:1. "
+                   "At a different shape, Windows has to fill the panel somehow. With aspect "
+                   "ratio (or 1:1 centered) the picture keeps its proportions and black bars "
+                   "appear. With stretched, your display or GPU scaler widens the picture to the "
+                   "full panel, so everything looks wider and targets look bigger. Only a "
+                   "Windows display setting changes; no game file or process is touched.").pack(
+            fill="x", pady=(px(8), 0))
+        self.scaling_status = note(body, "", MUTED)
+        self.scaling_status.pack(fill="x", pady=(px(8), 0))
+
+        body = card(page, "If your driver blocks stretching",
+                    "Some GPU drivers and laptops lock scaling. Set it in your GPU software "
+                    "instead; Ray Color will not fight it.")
         tips = (
             "NVIDIA: NVIDIA App > System > Displays (or Control Panel > Adjust desktop size and "
             "position). Scaling mode: Full-screen. Perform scaling on: GPU.",
@@ -826,20 +1610,23 @@ class RayColorApp:
             "Scaling Mode: Full panel.",
             "Intel: Intel Graphics Software > Display. Scaling Mode: GPU Scaling, then choose "
             "Stretched.",
-            "Menu names change between driver versions. Some laptops and games ignore GPU "
-            "scaling; some games also need the same resolution selected in their video menu.",
+            "Menu names change between driver versions. Some games also need the same "
+            "resolution selected in their own video menu.",
         )
         for tip in tips:
-            label(body, tip, 9, TEXT, wraplength=self.px(560)).pack(fill="x", pady=2)
+            note(body, tip, TEXT).pack(fill="x", pady=px(2))
 
         body = card(page, "My notes")
         self.notes = tk.Text(body, height=4, bg=FIELD, fg=TEXT, insertbackground=ORANGE,
-                             relief="flat", wrap="word", font=(FONT, 10))
+                             relief="flat", wrap="word", font=(FONT, 10), padx=px(8),
+                             pady=px(6), highlightthickness=1, highlightbackground=BORDER,
+                             highlightcolor=ORANGE)
         self.notes.insert("1.0", cfg["notes"])
         self.notes.pack(fill="x")
         self.notes.bind("<KeyRelease>", lambda _e: self.schedule_save())
         self.update_aspect()
         self.refresh_mode_label()
+        self.refresh_scaling()
 
     def set_confirm(self):
         self.config["resolution"]["confirm"] = self.confirm_var.get()
@@ -860,51 +1647,81 @@ class RayColorApp:
 
     def update_aspect(self):
         size = self.entered_resolution()
+        for preset, widget in self.preset_buttons.items():
+            style_button(widget, selected=preset == size)
         if size is None:
             self.aspect_label.configure(text="Enter a valid width and height.")
+            self.stretch_info.configure(text="")
             return
         self.aspect_label.configure(text=f"Aspect ratio: {aspect_text(*size)}")
         self.config["resolution"]["width"], self.config["resolution"]["height"] = size
+        self.refresh_diagram()
         if hasattr(self, "notes"):
             self.schedule_save()
 
+    def refresh_diagram(self):
+        size = self.entered_resolution()
+        if size is None:
+            return
+        native = self.native_size or self.api.screen_size()
+        self.diagram.show(size[0] / size[1], native[0] / native[1], self.stretch_var.get())
+        self.stretch_info.configure(text=stretch_text(size[0], size[1], native))
+
     def refresh_mode_label(self):
         current, native = self.api.current_mode(), self.api.native_mode()
-        parts = []
-        if current:
-            parts.append(f"Current: {current[0]}x{current[1]} @ {current[2]} Hz")
+        self.current_value.configure(
+            text=f"{current[0]}x{current[1]} @ {current[2]} Hz" if current else "Unavailable")
+        self.native_value.configure(
+            text=f"{native[0]}x{native[1]} @ {native[2]} Hz" if native else "Unavailable")
         if native:
-            parts.append(f"Native (Windows setting): {native[0]}x{native[1]} @ {native[2]} Hz")
-        self.mode_label.configure(text="\n".join(parts) or "Display information unavailable.")
+            self.native_size = (native[0], native[1])
+            self.refresh_diagram()
 
     def apply_resolution(self):
         size = self.entered_resolution()
         if size is None:
-            self.status("Enter a valid width and height first.")
+            self.status("Enter a valid width and height first.", "warn")
             return
         if self.confirm_window is not None:
             return
         ok, message = self.api.set_mode(*size)
-        self.status(message)
-        if ok:
-            self.resolution_changed = True
-            self.root.after(600, self.refresh_mode_label)
-            if self.confirm_var.get():
-                self.ask_keep_resolution()
+        if not ok:
+            self.status(message, "warn")
+            return
+        self.resolution_changed = True
+        self.status(message, "ok")
+        # Windows can reset scaling while it switches modes, so set it again right after.
+        self.root.after(450, lambda: self._finish_apply(message))
 
-    def ask_keep_resolution(self):
+    def _finish_apply(self, message):
+        extra = ""
+        if self.stretch_switch.enabled:
+            ok, scaling_message = self.api.scaling.apply(
+                ScalingControl.STRETCHED if self.stretch_var.get()
+                else self.api.scaling.restore_target())
+            if not ok:
+                extra = " " + scaling_message
+        self.refresh_scaling()
+        self.refresh_mode_label()
+        self.reapply_vibrance()
+        if extra:
+            self.status(message + extra, "warn")
+        if self.confirm_var.get():
+            self.ask_keep_display()
+
+    def ask_keep_display(self):
         window = self.confirm_window = tk.Toplevel(self.root)
-        window.title("Keep this resolution?")
+        window.title("Keep these display settings?")
         window.configure(bg=PANEL, highlightthickness=2, highlightbackground=ORANGE)
         window.resizable(False, False)
         window.attributes("-topmost", True)
         message = label(window, "", 12, TEXT, True)
-        message.pack(padx=24, pady=(20, 12))
+        message.pack(padx=px(28), pady=(px(22), px(14)))
         row = tk.Frame(window, bg=PANEL)
-        row.pack(pady=(0, 18))
-        button(row, "Keep", self.keep_resolution).pack(side="left", padx=6)
+        row.pack(pady=(0, px(20)))
+        button(row, "Keep", self.keep_resolution).pack(side="left", padx=px(6))
         revert = button(row, "Revert now", self.revert_resolution, True)
-        revert.pack(side="left", padx=6)
+        revert.pack(side="left", padx=px(6))
         window.protocol("WM_DELETE_WINDOW", self.revert_resolution)
         window.bind("<Escape>", lambda _e: self.revert_resolution())
         window.bind("<Return>", lambda _e: self.revert_resolution())
@@ -913,7 +1730,7 @@ class RayColorApp:
             if seconds <= 0:
                 self.revert_resolution()
                 return
-            message.configure(text=f"Keep this resolution?\nReverting in {seconds} seconds.")
+            message.configure(text=f"Keep these display settings?\nReverting in {seconds} seconds.")
             self.confirm_job = self.root.after(1000, countdown, seconds - 1)
 
         def place():
@@ -942,16 +1759,58 @@ class RayColorApp:
 
     def keep_resolution(self):
         self.close_confirm()
-        self.status("Resolution kept until you revert or exit Ray Color.")
+        self.status("Display settings kept until you revert or exit Ray Color.", "ok")
 
     def revert_resolution(self):
         self.close_confirm()
         if self.api.restore_mode():
             self.resolution_changed = False
-            self.status("Native resolution restored.")
+            self.status("Native resolution restored.", "ok")
         else:
-            self.status("Could not restore automatically. Use Windows Settings > System > Display.")
-        self.root.after(600, self.refresh_mode_label)
+            self.status("Could not restore automatically. Use Windows Settings > System > "
+                        "Display.", "error")
+        # Windows may have re-applied its own scaling during the mode switch; settle first.
+        self.root.after(500, self._restore_scaling)
+        self.root.after(700, self.refresh_mode_label)
+
+    # ----- stretched scaling
+    def refresh_scaling(self):
+        """Show what Windows reports; disable the switch if scaling cannot be read."""
+        value, error = self.api.scaling.current()
+        if value is None:
+            self.stretch_switch.set_enabled(False)
+            self.stretch_var.set(False)
+            self.stretch_badge.configure(text="UNAVAILABLE", fg=WARN)
+            self.scaling_status.configure(
+                text="Windows would not report the scaling mode (" + error + ") Use your GPU "
+                     "software instead, see below.", fg=WARN)
+        else:
+            self.stretch_switch.set_enabled(True)
+            self.stretch_var.set(value == ScalingControl.STRETCHED)
+            on = value == ScalingControl.STRETCHED
+            self.stretch_badge.configure(text="STRETCHED" if on else "OFF",
+                                         fg=OK if on else MUTED)
+            self.scaling_status.configure(
+                text="Windows scaling mode right now: "
+                     + ScalingControl.NAMES.get(value, str(value)) + ".", fg=MUTED)
+        self.refresh_diagram()
+
+    def toggle_stretch(self):
+        want = self.stretch_var.get()
+        target = ScalingControl.STRETCHED if want else self.api.scaling.restore_target()
+        ok, message = self.api.scaling.apply(target)
+        self.refresh_scaling()  # always show the truth, including after a refusal
+        if ok:
+            self.status(("Stretched scaling on. " if want else "Stretched scaling off. ")
+                        + "Ctrl+Alt+N puts everything back.", "ok")
+        else:
+            self.status(message, "warn")
+
+    def _restore_scaling(self):
+        ok, message = self.api.scaling.put_back()
+        if not ok:
+            self.status(message, "warn")
+        self.refresh_scaling()
 
     # ----- colors
     def _load_original_ramp(self):
@@ -968,38 +1827,87 @@ class RayColorApp:
         else:
             self.original_ramp = self.api.get_ramp()
 
+    def _probe_vibrance(self):
+        """Pick the vibrance backend and undo anything a crashed session left behind."""
+        self.vibrance = self.api.vibrance
+        self.vibrance.probe()
+        saved = read_json(VIBRANCE_RECOVERY_PATH)
+        if self.vibrance.backend == VibranceControl.NVIDIA and isinstance(saved, dict):
+            level = saved.get("nvidia_level")
+            if isinstance(level, int) and not isinstance(level, bool):
+                percent = percent_from_level(level, *self.vibrance.level_range)
+                ok, _message = self.vibrance.set_percent(percent, exact_level=level)
+                if ok:
+                    self.vibrance.original_level = level
+                    self.vibrance.baseline = percent
+                    self.recovered = True
+        if self.vibrance.backend == VibranceControl.NVIDIA or saved is not None:
+            self._remove_vibrance_recovery()
+
     def _build_colors(self, page):
         cfg = self.config["color"]
         body = card(page, "Reset")
         button(body, "Reset Display Colors", self.reset_colors, True).pack(fill="x")
-        label(body, "Emergency hotkey: Ctrl+Alt+R. Original colors also return when you exit.",
-              9, MUTED).pack(fill="x", pady=(6, 0))
+        note(body, "Emergency hotkey: Ctrl+Alt+R. Gamma, color and vibrance changes are undone "
+                   "when you exit Ray Color.").pack(fill="x", pady=(px(8), 0))
 
         body = card(page, "Presets")
         row = tk.Frame(body, bg=PANEL)
         row.pack(fill="x")
         for column, name in enumerate(COLOR_PRESETS):
-            button(row, name, lambda n=name: self.use_preset(n)).grid(row=0, column=column,
-                                                                      sticky="ew", padx=2)
-            row.columnconfigure(column, weight=1)
+            button(row, name, lambda n=name: self.use_preset(n)).grid(
+                row=0, column=column, sticky="ew", padx=px(3))
+            row.columnconfigure(column, weight=1, uniform="preset")
+
+        body = card(page, "Digital Vibrance",
+                    "Boosts or mutes color intensity without changing brightness.")
+        self.vibrance_badge = badge(body.header, "")
+        self.vibrance_badge.pack(side="right")
+        start = cfg["vibrance"] if cfg["apply_on_start"] else self.vibrance.baseline
+        self.config["color"]["vibrance"] = start
+        self.vibrance_slider = Slider(
+            body, "Vibrance level", 0, 100, 1, start, self.set_vibrance,
+            fmt=lambda v: f"{v}%", default=self.vibrance.baseline)
+        self.vibrance_slider.pack(fill="x", pady=(0, px(4)))
+        row = tk.Frame(body, bg=PANEL)
+        row.pack(fill="x", pady=(px(8), 0))
+        button(row, "Reset vibrance", self.reset_vibrance).pack(side="left")
+        self.vibrance_baseline = label(row, "", 9, DIM)
+        self.vibrance_baseline.pack(side="left", padx=px(12))
+        self.vibrance_notice = note(body, "", DIM)
+        self.vibrance_notice.pack(fill="x", pady=(px(10), 0))
+        self._refresh_vibrance_ui()
 
         body = card(page, "Fine tuning (primary display)")
         self.color_sliders = {}
         for key, (text, low, high, step) in COLOR_RANGES.items():
             slider = Slider(body, text, low, high, step, cfg[key],
-                            lambda value, k=key: self.set_color(k, value), self.scale)
-            slider.pack(fill="x", pady=3)
+                            lambda value, k=key: self.set_color(k, value),
+                            default=COLOR_DEFAULTS[key])
+            slider.pack(fill="x", pady=px(4))
             self.color_sliders[key] = slider
-        button(body, "Apply current sliders", self.apply_colors).pack(fill="x", pady=(8, 4))
+        button(body, "Apply current sliders", self.apply_colors).pack(fill="x", pady=(px(10), px(8)))
         self.startup_var = tk.BooleanVar(value=cfg["apply_on_start"])
-        self._check(body, "Apply my saved colors when Ray Color starts", self.startup_var,
-                    self.set_apply_on_start).pack(fill="x")
-        label(body, "HDR, Night light, f.lux or your GPU software can override these. Windows "
-                    "may refuse extreme combinations. Brightness here adjusts the image, not the "
-                    "monitor backlight.", 9, MUTED, wraplength=self.px(560)).pack(fill="x",
-                                                                                 pady=(6, 0))
+        Switch(body, "Apply my saved colors when Ray Color starts", self.startup_var,
+               self.set_apply_on_start, "Includes gamma, brightness, contrast, warmth and "
+                                        "vibrance.").pack(fill="x")
+        note(body, "HDR, Night light, f.lux or your GPU software can override these. Windows "
+                   "may refuse extreme combinations. Brightness here adjusts the image, not the "
+                   "monitor backlight.").pack(fill="x", pady=(px(10), 0))
         if self.recovered:
-            self.status("Restored display colors left over from the previous session.")
+            self.status("Restored display colors left over from the previous session.", "ok")
+
+    def _refresh_vibrance_ui(self):
+        backend = self.vibrance.backend
+        names = {VibranceControl.NVIDIA: ("NVIDIA DRIVER", OK),
+                 VibranceControl.WINDOWS: ("SOFTWARE", WARN), None: ("UNAVAILABLE", WARN)}
+        text, color = names[backend]
+        self.vibrance_badge.configure(text=text, fg=color)
+        self.vibrance_notice.configure(text=self.vibrance.notice,
+                                       fg=DIM if backend else WARN)
+        self.vibrance_slider.set_enabled(backend is not None)
+        self.vibrance_baseline.configure(
+            text=f"Starting value: {self.vibrance.baseline}%" if backend else "")
 
     def set_apply_on_start(self):
         self.config["color"]["apply_on_start"] = self.startup_var.get()
@@ -1031,23 +1939,29 @@ class RayColorApp:
             return
         if self.original_ramp is None:
             self.status("This display does not allow gamma adjustment (common with HDR or "
-                        "remote desktop).")
+                        "remote desktop).", "warn")
             return
         # Written before the first change so a crash can be undone on next launch.
         if not self.colors_changed and not write_json(RECOVERY_PATH, self.original_ramp):
-            self.status("Cannot write the recovery file, so colors were left unchanged.")
+            self.status("Cannot write the recovery file, so colors were left unchanged.", "warn")
             return
         if self.api.set_ramp(build_ramp(self.original_ramp, **values)):
             self.colors_changed = True
-            self.status("Display colors applied.")
+            self.status("Display colors applied.", "ok")
         else:
             if not self.colors_changed:
                 self._remove_recovery()
-            self.status("Windows refused those values. Try settings closer to default.")
+            self.status("Windows refused those values. Try settings closer to default.", "warn")
 
     def _remove_recovery(self):
         try:
             RECOVERY_PATH.unlink()
+        except OSError:
+            pass
+
+    def _remove_vibrance_recovery(self):
+        try:
+            VIBRANCE_RECOVERY_PATH.unlink()
         except OSError:
             pass
 
@@ -1056,14 +1970,14 @@ class RayColorApp:
             self.root.after_cancel(self.color_job)
             self.color_job = None
         if not self.colors_changed:
-            self.status("Display colors are at their original values.")
+            self.status("Display colors are at their original values.", "ok")
             return True
         if self.api.set_ramp(self.original_ramp):
             self.colors_changed = False
             self._remove_recovery()
-            self.status("Original display colors restored.")
+            self.status("Original display colors restored.", "ok")
             return True
-        self.status("Could not restore colors. Restarting Windows will reset them.")
+        self.status("Could not restore colors. Restarting Windows will reset them.", "error")
         return False
 
     def reset_colors(self):
@@ -1071,12 +1985,73 @@ class RayColorApp:
             self.config["color"][key] = value
             self.color_sliders[key].set(value)
         self.schedule_save()
+        self.reset_vibrance(quiet=True)
         if self.colors_changed:
             self.restore_colors()
         elif self.api.set_ramp(self.original_ramp or linear_ramp()):
-            self.status("Original display colors restored.")
+            self.status("Original display colors restored.", "ok")
         else:
-            self.status("Windows did not accept the reset. Restarting Windows will reset colors.")
+            self.status("Windows did not accept the reset. Restarting Windows will reset colors.",
+                        "error")
+
+    # ----- digital vibrance
+    def set_vibrance(self, value):
+        self.config["color"]["vibrance"] = value
+        if self.vibrance_job is None:  # throttle while dragging
+            self.vibrance_job = self.root.after(30, self.apply_vibrance)
+        self.schedule_save()
+
+    def apply_vibrance(self):
+        if self.vibrance_job:
+            self.root.after_cancel(self.vibrance_job)
+            self.vibrance_job = None
+        if self.vibrance.backend is None:
+            return
+        percent = self.config["color"]["vibrance"]
+        if percent == self.vibrance.baseline and not self.vibrance_changed:
+            return  # nothing to undo, nothing to apply
+        # Recorded before the first change so a crash can be undone on next launch.
+        if (self.vibrance.backend == VibranceControl.NVIDIA and not self.vibrance_changed
+                and not write_json(VIBRANCE_RECOVERY_PATH,
+                                   {"nvidia_level": self.vibrance.original_level})):
+            self.status("Cannot write the recovery file, so vibrance was left unchanged.", "warn")
+            return
+        ok, message = self.vibrance.set_percent(percent)
+        if ok:
+            self.vibrance_changed = True
+            self.status(message, "ok")
+        else:
+            self.status(message, "warn")
+
+    def reapply_vibrance(self):
+        """Display changes can drop the software effect; put it back."""
+        if self.vibrance_changed and self.vibrance.backend == VibranceControl.WINDOWS:
+            self.vibrance.set_percent(self.config["color"]["vibrance"])
+
+    def restore_vibrance(self):
+        if not self.vibrance_changed:
+            return True
+        ok, message = self.vibrance.restore()
+        if ok:
+            self.vibrance_changed = False
+            self._remove_vibrance_recovery()
+        else:
+            self.status(message, "warn")
+        return ok
+
+    def reset_vibrance(self, quiet=False):
+        if self.vibrance_job:
+            self.root.after_cancel(self.vibrance_job)
+            self.vibrance_job = None
+        self.vibrance_slider.set(self.vibrance.baseline)
+        self.config["color"]["vibrance"] = self.vibrance.baseline
+        self.schedule_save()
+        if self.vibrance.backend is None:
+            if not quiet:
+                self.status(self.vibrance.notice, "warn")
+            return
+        if self.restore_vibrance() and not quiet:
+            self.status(f"Digital vibrance back to {self.vibrance.baseline}%.", "ok")
 
     # ----- lifecycle
     def _poll_events(self):
@@ -1097,8 +2072,11 @@ class RayColorApp:
         if self.colors_changed and self.api.set_ramp(self.original_ramp):
             self.colors_changed = False
             self._remove_recovery()
+        self.restore_vibrance()
+        self.vibrance.close()
         if self.resolution_changed and self.api.restore_mode():
             self.resolution_changed = False
+        self.api.scaling.put_back()
         self.api.stop_hotkeys()
 
     def close(self):
@@ -1114,6 +2092,7 @@ def main():
         print(f"{APP_NAME} runs on Windows only.")
         return 1
     WinAPI.enable_dpi_awareness()  # must happen before the first window exists
+    WinAPI.set_app_id(APP_ID)      # likewise, so the taskbar uses our own icon
     api = WinAPI()
     root = tk.Tk()
     if not api.single_instance():

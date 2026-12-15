@@ -51,9 +51,12 @@ The overlay shows over the desktop and windowed or borderless games. It does **n
 
 Only modes your display driver reports can be applied. For others, create a custom resolution in your GPU software first.
 
+**Stretched scaling toggle:** switch it on to make a non-native shape (for example 1440x1080 on a 16:9 screen) fill the whole panel instead of showing black bars. It uses the Windows Display Configuration API (`SetDisplayConfig`, scaling = `DISPLAYCONFIG_SCALING_STRETCHED`), is validated before it is applied, is re-applied after each resolution change and is never saved. If the driver refuses or silently ignores it, the switch snaps back and the status bar says so; use the GPU-software steps below instead.
+
 ### Display colors
 - Gamma, brightness, contrast and warmth sliders
 - Presets: Default, Eye Comfort / Warm, High Clarity / Vibrant (a gamma and contrast boost, not a saturation control)
+- **Digital Vibrance** slider (0-100%) with live readout and a reset button. On NVIDIA GPUs it drives the same Digital Vibrance setting as the NVIDIA control panel through NVIDIA's own driver library (also works in exclusive fullscreen). Otherwise a Windows software saturation effect is used (desktop, windowed and borderless only; all monitors). If neither works, the slider is disabled and says why.
 - "Reset Display Colors" button, automatic restore on exit, and recovery on next launch after a crash
 
 ## Hotkeys
@@ -67,9 +70,9 @@ Only modes your display driver reports can be applied. For others, create a cust
 
 If another program already owns a shortcut, Ray Color says so in its status bar. Windows may also block global hotkeys while an app running as administrator is focused.
 
-## Stretched resolution
+## Stretched resolution (GPU software fallback)
 
-To fill the screen with a 4:3 or 5:4 image, set scaling in your graphics software. No game files are touched.
+If the in-app toggle is blocked by your driver, set scaling in your graphics software. No game files are touched.
 
 | GPU | Where | Setting |
 | --- | --- | --- |
@@ -78,6 +81,10 @@ To fill the screen with a 4:3 or 5:4 image, set scaling in your graphics softwar
 | Intel | Intel Graphics Software > Display | Scaling Mode: GPU Scaling, then Stretched |
 
 Menu names change between driver versions. Some laptops and games ignore GPU scaling, and some games need the same resolution chosen in their own video menu. When the desktop is stretched, the crosshair is stretched with it.
+ 
+## Icon and build
+
+The icon lives in `assets/` (`ray_color.png` 1024 px source, `ray_color.ico` 16-256 px with hand-tuned small sizes). Regenerate it with `python tools/make_icon.py` (needs Pillow and NumPy). The installer shows a Desktop shortcut option (ticked by default) that uses the icon; the window and taskbar use it too. Run the tests with `python -m unittest discover -s tests`.
 
 ## Settings
 
@@ -88,4 +95,5 @@ Settings are saved to `ray_color_config.json`: in `%APPDATA%\Ray Color` for the 
 - **Colors do not change:** turn off HDR, and check Night light, f.lux and GPU color settings. Remote desktop and some drivers block gamma changes.
 - **"Windows refused those values":** Windows limits how far the gamma ramp can move. Use milder settings.
 - **Screen stuck on a bad mode:** press Ctrl+Alt+N or wait for the countdown. Restarting Windows also restores your saved resolution and colors.
-- **Multiple monitors:** all features act on the primary monitor.
+- **Multiple monitors:** all features act on the primary monitor (the software vibrance fallback affects every monitor).
+- **Vibrance slider disabled:** no NVIDIA driver control and no Windows color effect were available. Use your GPU control panel.

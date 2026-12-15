@@ -1,6 +1,7 @@
 # Local settings and crash-recovery data
 ray_color_config.json
 ray_color_recovery.json
+ray_color_vibrance_recovery.json
 *.tmp
 
 # Python
