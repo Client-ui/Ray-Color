@@ -12,7 +12,7 @@ DefaultGroupName=Ray Color
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\installer_output
+OutputDir=installer_output
 OutputBaseFilename=RayColorSetup
 Compression=lzma2
 SolidCompression=yes
@@ -24,7 +24,7 @@ CloseApplications=yes
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "..\dist\RayColor\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "dist\RayColor\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Ray Color"; Filename: "{app}\RayColor.exe"
