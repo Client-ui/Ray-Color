@@ -227,12 +227,147 @@ class VibranceFallbackTests(unittest.TestCase):
         control.close()  # must be safe even when nothing was set up
 
 
+class RecoveryTests(unittest.TestCase):
+    """The helper process relies on restore_leftovers(); check it undoes a killed session."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = Path(tempfile.mkdtemp())
+        self.saved = (rc.RECOVERY_PATH, rc.VIBRANCE_RECOVERY_PATH, rc.DISPLAY_MARKER_PATH)
+        rc.RECOVERY_PATH = self.dir / "r.json"
+        rc.VIBRANCE_RECOVERY_PATH = self.dir / "v.json"
+        rc.DISPLAY_MARKER_PATH = self.dir / "d.json"
+
+    def tearDown(self):
+        rc.RECOVERY_PATH, rc.VIBRANCE_RECOVERY_PATH, rc.DISPLAY_MARKER_PATH = self.saved
+
+    def test_restores_ramp_mode_and_scaling_then_clears_files(self):
+        calls = []
+        scaling = types.SimpleNamespace(
+            original=None, changed=False, current=lambda: (3, None),
+            apply=lambda v: calls.append(("scale", v)) or (True, ""))
+        api = types.SimpleNamespace(
+            set_ramp=lambda r: calls.append("ramp") or True,
+            restore_mode=lambda: calls.append("mode") or True,
+            scaling=scaling,
+            vibrance=types.SimpleNamespace(probe=lambda: None, close=lambda: None))
+        rc.write_json(rc.RECOVERY_PATH, rc.linear_ramp())
+        rc.write_json(rc.DISPLAY_MARKER_PATH, {"mode": True, "scaling": 4})
+        rc.restore_leftovers(api)
+        self.assertEqual(calls, ["ramp", "mode", ("scale", 4)])
+        self.assertFalse(rc.RECOVERY_PATH.exists() or rc.DISPLAY_MARKER_PATH.exists())
+
+    def test_nothing_left_means_nothing_done(self):
+        api = types.SimpleNamespace(set_ramp=lambda r: self.fail("touched colors"),
+                                    restore_mode=lambda: self.fail("touched mode"))
+        rc.restore_leftovers(api)  # clean exit: files are gone, so this must be a no-op
+
+
+@unittest.skipIf(sys.platform == "win32", "needs the non-Windows failure path")
+class TrayFallbackTests(unittest.TestCase):
+    def test_tray_failure_is_reported_not_raised(self):
+        tray = rc.TrayIcon(lambda: None, lambda: None)
+        self.assertFalse(tray.create("x.ico", "tip"))
+        tray.remove()
+
+
+class ConfigPersistenceTests(unittest.TestCase):
+    def test_new_defaults(self):
+        cfg = rc.merge_config(None)
+        self.assertTrue(cfg["color"]["apply_on_start"])
+        self.assertFalse(cfg["crosshair"]["enabled"])
+        self.assertTrue(rc.merge_config({"crosshair": {"enabled": True}})["crosshair"]["enabled"])
+
+
+class FakeCanvas:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        if name.startswith("create_"):
+            return lambda *a, **k: self.calls.append((name, a, k))
+        raise AttributeError(name)
+
+
+class CrosshairTests(unittest.TestCase):
+    def _cfg(self, **kw):
+        cfg = rc.merge_config(None)["crosshair"]
+        cfg.update(kw)
+        return cfg
+
+    def test_every_shape_draws_something_and_stays_inside_the_overlay(self):
+        for shape in rc.SHAPES:
+            cfg = self._cfg(shape=shape)
+            canvas = FakeCanvas()
+            size = 2 * (cfg["size"] + cfg["gap"] + cfg["thickness"] + cfg["outline_width"] + 4)
+            rc.draw_crosshair(canvas, size // 2, cfg)
+            self.assertTrue(canvas.calls, shape)
+            for _name, args, _k in canvas.calls:
+                for value in args:
+                    self.assertTrue(0 <= value <= size, (shape, args))
+
+    def test_t_shape_has_one_arm_fewer_than_cross(self):
+        def fills(shape):
+            canvas = FakeCanvas()
+            rc.draw_crosshair(canvas, 40, self._cfg(shape=shape, outline=False))
+            return len(canvas.calls)
+        self.assertEqual(fills("Cross") - 1, fills("T-Shape"))
+
+    def test_all_quick_styles_are_valid(self):
+        for name, style in rc.CROSS_PRESETS.items():
+            self.assertIn(style["shape"], rc.SHAPES, name)
+            merged = rc.merge_config({"crosshair": style})["crosshair"]
+            for key, value in style.items():
+                self.assertEqual(merged[key], value, (name, key))
+
+    def test_new_settings_are_clamped(self):
+        cfg = rc.merge_config({"crosshair": {"offset_x": 9999, "offset_y": -9999,
+                                             "monitor": 99, "dot": 0}})["crosshair"]
+        self.assertEqual((cfg["offset_x"], cfg["offset_y"]), (300, -300))
+        self.assertEqual(cfg["monitor"], 15)
+        self.assertEqual(cfg["dot"], 1)
+
+
+class ColorPresetTests(unittest.TestCase):
+    def test_presets_are_within_slider_ranges(self):
+        self.assertGreaterEqual(len(rc.COLOR_PRESETS), 9)
+        for name, preset in rc.COLOR_PRESETS.items():
+            for key, (_t, low, high, _s) in rc.COLOR_RANGES.items():
+                self.assertTrue(low <= preset[key] <= high, (name, key))
+            vib = preset["vibrance"]
+            self.assertTrue(vib is None or 0 <= vib <= 100, name)
+            ramp = rc.build_ramp(rc.linear_ramp(), *(preset[k] for k in rc.COLOR_DEFAULTS))
+            self.assertTrue(rc.valid_ramp(ramp), name)
+
+    def test_default_preset_matches_defaults(self):
+        for key, value in rc.COLOR_DEFAULTS.items():
+            self.assertEqual(rc.COLOR_PRESETS["Default"][key], value)
+
+
 class RampTests(unittest.TestCase):
     def test_default_ramp_is_monotonic_and_valid(self):
         ramp = rc.build_ramp(rc.linear_ramp(), 1.1, 3, 105, 20)
         self.assertTrue(rc.valid_ramp(ramp))
         for channel in ramp:
             self.assertEqual(channel, sorted(channel))
+
+
+class AnimationHelperTests(unittest.TestCase):
+    def test_mix_endpoints_and_midpoint(self):
+        self.assertEqual(rc.mix("#000000", "#FFFFFF", 0), "#000000")
+        self.assertEqual(rc.mix("#000000", "#FFFFFF", 1), "#FFFFFF")
+        self.assertEqual(rc.mix("#000000", "#FFFFFF", 2), "#FFFFFF")  # clamped
+        self.assertEqual(rc.mix("#FF0000", "#0000FF", 0.5), "#800080")
+
+    def test_easing_runs_from_zero_to_one(self):
+        for fn in (rc.ease_out, rc.ease_back, rc.linear):
+            self.assertAlmostEqual(fn(0.0), 0.0)
+            self.assertAlmostEqual(fn(1.0), 1.0)
+
+    def test_animations_default_on_and_merge(self):
+        self.assertTrue(rc.merge_config({})["ui"]["animations"])
+        self.assertFalse(rc.merge_config({"ui": {"animations": False}})["ui"]["animations"])
+        self.assertTrue(rc.merge_config({"ui": {"animations": "no"}})["ui"]["animations"])
 
 
 if __name__ == "__main__":

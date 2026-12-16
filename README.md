@@ -36,12 +36,13 @@ pyw ray_color.py
 ## Features
 
 ### Crosshair overlay
-- Shapes: Cross, Dot, Circle, Cross + Dot
-- Size, line thickness, center gap, opacity, black outline
-- Purple and orange presets, high-visibility colors and a custom color picker
-- Always on top, click-through, centered on the primary monitor
+- 8 shapes (Cross, Dot, Circle, Cross + Dot, T-Shape, Circle + Dot, Square, X) and 8 one-click quick styles
+- Size, thickness, gap, opacity, center-dot size, outline on/off and width, any color
+- Advanced: choose the monitor, nudge the position up to 300 px, **Locate crosshair** (flashes a big ring where it is drawn) and Re-center
+- Live preview on dark, gray or bright backgrounds; the on/off state is remembered between launches
+- Overlay is made click-through and transparent *before* it is shown, so it cannot steal focus from your game
 
-The overlay shows over the desktop and windowed or borderless games. It does **not** show over exclusive fullscreen.
+The overlay shows over the desktop and windowed or borderless games. It does **not** show over exclusive fullscreen (set the game to Borderless; "Fullscreen optimizations" can also hide overlays). The app has a built-in "Crosshair not showing?" checklist.
 
 ### Resolution and aspect ratio
 - Presets: 1920x1080, 1440x1080, 1280x960, 1680x1050, 1280x1024, plus custom sizes with live aspect ratio
@@ -55,9 +56,23 @@ Only modes your display driver reports can be applied. For others, create a cust
 
 ### Display colors
 - Gamma, brightness, contrast and warmth sliders
-- Presets: Default, Eye Comfort / Warm, High Clarity / Vibrant (a gamma and contrast boost, not a saturation control)
+- 9 presets: Default, Eye Comfort, Night, Reading, High Clarity, FPS Competitive, Vivid, Cinema, Muted. They also set vibrance when available; the matching preset is highlighted
 - **Digital Vibrance** slider (0-100%) with live readout and a reset button. On NVIDIA GPUs it drives the same Digital Vibrance setting as the NVIDIA control panel through NVIDIA's own driver library (also works in exclusive fullscreen). Otherwise a Windows software saturation effect is used (desktop, windowed and borderless only; all monitors). If neither works, the slider is disabled and says why.
 - "Reset Display Colors" button, automatic restore on exit, and recovery on next launch after a crash
+
+## Background mode and remembered settings
+
+- The **X button hides Ray Color to the tray** instead of closing it, so hotkeys, the crosshair, colors and vibrance keep working. Click the tray icon (check the hidden-icons arrow) to reopen, or right-click it for **Exit and undo changes**. The **Quit** button in the window does the same. If Windows refuses a tray icon, X minimizes to the taskbar instead.
+- Every launch restores last time's colors, vibrance and crosshair on/off state (the "Apply my saved colors when Ray Color starts" switch controls colors and vibrance; it is on by default for new settings files, so turn it on once if you had it off). Resolution and scaling are deliberately *not* re-applied at launch.
+- If the app is force-ended (Task Manager "End task"), a small helper process of the same exe waits for it to die and then undoes gamma, NVIDIA vibrance, resolution and scaling changes. Best effort: if you end the whole process tree at once the helper can die too, in which case the next launch recovers the colors automatically.
+
+## Animations
+
+Buttons fade on hover, switches slide, sliders glide when a preset is applied, tabs slide with a moving underline, and the status dot pulses on new messages. Turn them off with the **Animations** switch in the footer. They also turn off automatically if Windows animation effects are disabled.
+
+## Quick actions
+
+The header always shows **Crosshair on/off**, **Reset all** (colors, vibrance, resolution and scaling in one click) and **Quit**.
 
 ## Hotkeys
 

@@ -17,8 +17,10 @@ import os
 import queue
 import re
 import struct
+import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from ctypes import wintypes
 from pathlib import Path
@@ -34,6 +36,7 @@ else:
 CONFIG_PATH = APP_DIR / "ray_color_config.json"
 RECOVERY_PATH = APP_DIR / "ray_color_recovery.json"
 VIBRANCE_RECOVERY_PATH = APP_DIR / "ray_color_vibrance_recovery.json"
+DISPLAY_MARKER_PATH = APP_DIR / "ray_color_display_marker.json"
 
 
 def resource_path(name):
@@ -58,20 +61,32 @@ DISCLAIMER = (
     "tournaments forbid them. Your monitor's and GPU's built-in tools are the zero-risk choice."
 )
 
-SHAPES = ("Cross", "Dot", "Circle", "Cross + Dot")
+SHAPES = ("Cross", "Dot", "Circle", "Cross + Dot", "T-Shape", "Circle + Dot", "Square", "X")
 SWATCHES = (
     ("#F97316", "Orange"), ("#FB923C", "Light orange"), ("#9333EA", "Purple"),
     ("#C084FC", "Lavender"), ("#00FF00", "Green"), ("#00FFFF", "Cyan"),
     ("#FFFF00", "Yellow"), ("#FF00FF", "Magenta"), ("#FF0000", "Red"), ("#FFFFFF", "White"),
 )
+PREVIEW_BGS = {  # name: (background, grid, center lines)
+    "Dark": ("#0D0817", "#171027", "#241A3A"),
+    "Gray": ("#6E6E73", "#78787D", "#8A8A90"),
+    "Bright": ("#E9E7EF", "#DDDAE7", "#CCC8DA"),
+}
 RES_PRESETS = ((1920, 1080), (1440, 1080), (1280, 960), (1680, 1050), (1280, 1024))
 
 VIBRANCE_DEFAULT = 50  # percent; 50 is "no change" for the software fallback
 COLOR_DEFAULTS = {"gamma": 1.0, "brightness": 0, "contrast": 100, "warmth": 0}
-COLOR_PRESETS = {
-    "Default": COLOR_DEFAULTS,
-    "Eye Comfort / Warm": {"gamma": 1.0, "brightness": -3, "contrast": 96, "warmth": 55},
-    "High Clarity / Vibrant": {"gamma": 1.12, "brightness": 0, "contrast": 110, "warmth": 0},
+COLOR_PRESETS = {  # "vibrance": None means "your starting vibrance"
+    "Default": {"gamma": 1.0, "brightness": 0, "contrast": 100, "warmth": 0, "vibrance": None},
+    "Eye Comfort": {"gamma": 1.0, "brightness": -3, "contrast": 96, "warmth": 55, "vibrance": 45},
+    "Night": {"gamma": 1.0, "brightness": -8, "contrast": 94, "warmth": 80, "vibrance": 40},
+    "Reading": {"gamma": 1.05, "brightness": -2, "contrast": 100, "warmth": 35, "vibrance": 45},
+    "High Clarity": {"gamma": 1.12, "brightness": 0, "contrast": 110, "warmth": 0, "vibrance": 60},
+    "FPS Competitive": {"gamma": 1.25, "brightness": 4, "contrast": 108, "warmth": 0,
+                        "vibrance": 70},
+    "Vivid": {"gamma": 1.05, "brightness": 0, "contrast": 108, "warmth": 0, "vibrance": 75},
+    "Cinema": {"gamma": 0.92, "brightness": -3, "contrast": 112, "warmth": 12, "vibrance": 58},
+    "Muted": {"gamma": 1.0, "brightness": 0, "contrast": 96, "warmth": 0, "vibrance": 25},
 }
 COLOR_RANGES = {  # key: (label, minimum, maximum, step)
     "gamma": ("Gamma", 0.70, 1.50, 0.01),
@@ -85,11 +100,32 @@ CROSS_RANGES = {
     "gap": ("Center gap (px)", 0, 30, 1),
     "opacity": ("Opacity %", 10, 100, 1),
 }
+CROSS_ADVANCED = {
+    "dot": ("Center dot size (px)", 1, 20, 1),
+    "outline_width": ("Outline width (px)", 1, 4, 1),
+    "offset_x": ("Move left / right (px)", -300, 300, 1),
+    "offset_y": ("Move up / down (px)", -300, 300, 1),
+}
+CROSS_ALL = dict(CROSS_RANGES, **CROSS_ADVANCED)
+CROSS_PRESETS = {  # quick styles: each one overrides only these keys
+    "Classic": {"shape": "Cross", "size": 8, "thickness": 2, "gap": 4, "color": "#F97316"},
+    "Tight": {"shape": "Cross", "size": 5, "thickness": 1, "gap": 3, "color": "#00FFFF"},
+    "Dot": {"shape": "Dot", "size": 4, "thickness": 2, "gap": 0, "color": "#00FF00"},
+    "Ring": {"shape": "Circle", "size": 6, "thickness": 2, "gap": 2, "color": "#FFFFFF"},
+    "Ring + Dot": {"shape": "Circle + Dot", "size": 8, "thickness": 2, "gap": 2, "dot": 3,
+                   "color": "#C084FC"},
+    "T-Shape": {"shape": "T-Shape", "size": 7, "thickness": 2, "gap": 3, "color": "#FFFF00"},
+    "Big & Bold": {"shape": "Cross + Dot", "size": 14, "thickness": 3, "gap": 6, "dot": 4,
+                   "color": "#FF00FF"},
+    "X Mark": {"shape": "X", "size": 6, "thickness": 2, "gap": 3, "color": "#FF0000"},
+}
 DEFAULT_CONFIG = {
     "crosshair": {"shape": "Cross", "size": 8, "thickness": 2, "gap": 4,
-                  "opacity": 100, "outline": True, "color": ORANGE},
+                  "opacity": 100, "outline": True, "color": ORANGE, "enabled": False,
+                  "dot": 2, "outline_width": 1, "offset_x": 0, "offset_y": 0, "monitor": 0},
     "resolution": {"width": 1440, "height": 1080, "confirm": True, "notes": ""},
-    "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=False),
+    "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=True),
+    "ui": {"animations": True},
 }
 
 
@@ -120,8 +156,9 @@ def merge_config(data):
             if valid:
                 defaults[key] = value
     cross = result["crosshair"]
-    for key, (_, low, high, _step) in CROSS_RANGES.items():
+    for key, (_, low, high, _step) in CROSS_ALL.items():
         cross[key] = int(clamp(cross[key], low, high))
+    cross["monitor"] = int(clamp(cross["monitor"], 0, 15))
     if cross["shape"] not in SHAPES:
         cross["shape"] = "Cross"
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", cross["color"]):
@@ -248,40 +285,60 @@ def draw_crosshair(canvas, center, cfg):
     color = cfg["color"]
     if color.lower() == OVERLAY_KEY:
         color = "#020304"  # keep it from becoming invisible
-    size, thick, gap = cfg["size"], cfg["thickness"], cfg["gap"]
-    shape, outline = cfg["shape"], cfg["outline"]
+    size, thick, gap, dot = cfg["size"], cfg["thickness"], cfg["gap"], cfg["dot"]
+    shape, outline, ow = cfg["shape"], cfg["outline"], cfg["outline_width"]
     low = center - thick // 2
     high = low + thick
 
     def box(x1, y1, x2, y2):
         if outline:
-            canvas.create_rectangle(x1 - 1, y1 - 1, x2 + 1, y2 + 1, fill="#000000", width=0)
+            canvas.create_rectangle(x1 - ow, y1 - ow, x2 + ow, y2 + ow, fill="#000000", width=0)
         return (x1, y1, x2, y2)
 
     fills = []
-    if shape in ("Cross", "Cross + Dot"):
-        fills.append(box(center - gap - size, low, center - gap, high))
-        fills.append(box(center + gap, low, center + gap + size, high))
-        fills.append(box(low, center - gap - size, high, center - gap))
-        fills.append(box(low, center + gap, high, center + gap + size))
-    if shape == "Cross + Dot":
-        fills.append(box(low, low, high, high))
+    if shape in ("Cross", "Cross + Dot", "T-Shape"):
+        fills.append(box(center - gap - size, low, center - gap, high))   # left
+        fills.append(box(center + gap, low, center + gap + size, high))   # right
+        fills.append(box(low, center + gap, high, center + gap + size))   # bottom
+        if shape != "T-Shape":                                            # T has no top arm
+            fills.append(box(low, center - gap - size, high, center - gap))
+    if shape in ("Cross + Dot", "Circle + Dot"):
+        start = center - dot // 2
+        fills.append(box(start, start, start + dot, start + dot))
     for coords in fills:  # fills go last so outlines never cover them
         canvas.create_rectangle(*coords, fill=color, width=0)
 
     if shape == "Dot":
         r = max(1.0, size / 2.0)
         if outline:
-            canvas.create_oval(center - r - 1, center - r - 1, center + r + 1, center + r + 1,
+            canvas.create_oval(center - r - ow, center - r - ow, center + r + ow, center + r + ow,
                                fill="#000000", outline="#000000")
         canvas.create_oval(center - r, center - r, center + r, center + r,
                            fill=color, outline=color)
-    elif shape == "Circle":
+    elif shape in ("Circle", "Circle + Dot"):
         r = size + gap
         bounds = (center - r, center - r, center + r, center + r)
         if outline:
-            canvas.create_oval(*bounds, outline="#000000", width=thick + 2)
+            canvas.create_oval(*bounds, outline="#000000", width=thick + 2 * ow)
         canvas.create_oval(*bounds, outline=color, width=thick)
+        if shape == "Circle + Dot":  # dot drawn again so the ring outline cannot cover it
+            start = center - dot // 2
+            canvas.create_rectangle(start, start, start + dot, start + dot, fill=color, width=0)
+    elif shape == "Square":
+        r = size + gap
+        bounds = (center - r, center - r, center + r, center + r)
+        if outline:
+            canvas.create_rectangle(*bounds, outline="#000000", width=thick + 2 * ow)
+        canvas.create_rectangle(*bounds, outline=color, width=thick)
+    elif shape == "X":
+        near, far = gap, gap + size
+        arms = [(center + sx * near, center + sy * near, center + sx * far, center + sy * far)
+                for sx in (-1, 1) for sy in (-1, 1)]
+        if outline:
+            for arm in arms:
+                canvas.create_line(*arm, fill="#000000", width=thick + 2 * ow, capstyle="round")
+        for arm in arms:
+            canvas.create_line(*arm, fill=color, width=thick, capstyle="round")
 
 
 # ---------------------------------------------------------------- Windows API
@@ -723,6 +780,16 @@ class WinAPI:
     def screen_size(self):
         return self.user.GetSystemMetrics(0), self.user.GetSystemMetrics(1)
 
+    def animations_enabled(self):
+        """False when the user turned off Windows animation effects (accessibility setting)."""
+        try:
+            flag = ctypes.c_int(1)
+            if self.user.SystemParametersInfoW(0x1042, 0, ctypes.byref(flag), 0):  # CLIENTAREAANIMATION
+                return bool(flag.value)
+        except (OSError, AttributeError):
+            pass
+        return True
+
     def primary_monitor_name(self):
         """GDI name of the primary monitor, such as \\\\.\\DISPLAY1 (empty if unknown)."""
         monitor = self.user.MonitorFromPoint(wintypes.POINT(0, 0), 1)  # MONITOR_DEFAULTTOPRIMARY
@@ -816,9 +883,37 @@ class WinAPI:
         r, g, b = (int(key_color[i:i + 2], 16) for i in (1, 3, 5))
         colorref = r | (g << 8) | (b << 16)
         alpha = int(round(255 * opacity / 100))
-        self.user.SetLayeredWindowAttributes(hwnd, colorref, alpha, 0x1 | 0x2)
+        layered = self.user.SetLayeredWindowAttributes(hwnd, colorref, alpha, 0x1 | 0x2)
         # HWND_TOPMOST, SWP_NOACTIVATE
-        self.user.SetWindowPos(hwnd, wintypes.HWND(-1), x, y, size, size, 0x0010)
+        placed = self.user.SetWindowPos(hwnd, wintypes.HWND(-1), x, y, size, size, 0x0010)
+        return bool(layered and placed)
+
+    def monitors(self):
+        """[(x, y, width, height, is_primary)] with the primary monitor first."""
+        found = []
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE,
+                                           ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+        def collect(handle, _dc, _rect, _data):
+            info = MonitorInfoEx()
+            info.cbSize = ctypes.sizeof(MonitorInfoEx)
+            if self.user.GetMonitorInfoW(handle, ctypes.byref(info)):
+                r = info.rcMonitor
+                found.append((r.left, r.top, r.right - r.left, r.bottom - r.top,
+                              bool(info.dwFlags & 1)))
+            return True
+
+        try:
+            declare(self.user.EnumDisplayMonitors, wintypes.BOOL, wintypes.HANDLE,
+                    ctypes.c_void_p, callback_type, wintypes.LPARAM)
+            callback = callback_type(collect)
+            self.user.EnumDisplayMonitors(None, None, callback, 0)
+        except (OSError, AttributeError):
+            found = []
+        if not found:
+            width, height = self.screen_size()
+            return [(0, 0, width, height, True)]
+        return sorted(found, key=lambda m: (not m[4], m[0], m[1]))
 
     def foreground_window(self):
         return self.user.GetForegroundWindow()
@@ -857,6 +952,213 @@ class WinAPI:
             self.user.PostThreadMessageW(self._hotkey_thread_id, self.WM_QUIT, 0, 0)
             self._hotkey_thread.join(1)
 
+    def create_tray(self, icon_path, tip, on_show, on_exit):
+        """Put an icon in the notification area. Returns False if Windows refuses."""
+        self._tray = TrayIcon(on_show, on_exit)
+        return self._tray.create(icon_path, tip)
+
+    def remove_tray(self):
+        if getattr(self, "_tray", None):
+            self._tray.remove()
+
+
+class NotifyIconData(ctypes.Structure):  # NOTIFYICONDATAW
+    _fields_ = [("cbSize", u32), ("hWnd", ctypes.c_void_p), ("uID", u32), ("uFlags", u32),
+                ("uCallbackMessage", u32), ("hIcon", ctypes.c_void_p),
+                ("szTip", ctypes.c_wchar * 128), ("dwState", u32), ("dwStateMask", u32),
+                ("szInfo", ctypes.c_wchar * 256), ("uVersion", u32),
+                ("szInfoTitle", ctypes.c_wchar * 64), ("dwInfoFlags", u32),
+                ("guidItem", ctypes.c_ubyte * 16), ("hBalloonIcon", ctypes.c_void_p)]
+
+
+class WndClass(ctypes.Structure):  # WNDCLASSW
+    _fields_ = [("style", u32), ("lpfnWndProc", ctypes.c_void_p), ("cbClsExtra", i32),
+                ("cbWndExtra", i32), ("hInstance", ctypes.c_void_p), ("hIcon", ctypes.c_void_p),
+                ("hCursor", ctypes.c_void_p), ("hbrBackground", ctypes.c_void_p),
+                ("lpszMenuName", ctypes.c_wchar_p), ("lpszClassName", ctypes.c_wchar_p)]
+
+
+class TrayIcon:
+    """Notification-area icon: click to show the window, right-click for Show / Exit.
+    Events are only reported through callbacks; nothing here touches other programs."""
+
+    CALLBACK = 0x8001  # WM_APP + 1
+
+    def __init__(self, on_show, on_exit):
+        self.on_show, self.on_exit = on_show, on_exit
+        self.hwnd = self.icon = self.nid = self.user = self.shell = None
+        self._proc = None
+
+    def create(self, icon_path, tip):
+        """Returns True when the icon is in the tray. Never raises."""
+        try:
+            user = self.user = ctypes.WinDLL("user32", use_last_error=True)
+            shell = self.shell = ctypes.WinDLL("shell32", use_last_error=True)
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            V, S = ctypes.c_void_p, ctypes.c_size_t
+            declare(user.DefWindowProcW, ctypes.c_ssize_t, V, u32, S, ctypes.c_ssize_t)
+            declare(user.RegisterClassW, wintypes.WORD, ctypes.POINTER(WndClass))
+            declare(user.CreateWindowExW, V, u32, ctypes.c_wchar_p, ctypes.c_wchar_p, u32,
+                    i32, i32, i32, i32, V, V, V, V)
+            declare(user.DestroyWindow, wintypes.BOOL, V)
+            declare(user.LoadImageW, V, V, ctypes.c_wchar_p, u32, i32, i32, u32)
+            declare(user.DestroyIcon, wintypes.BOOL, V)
+            declare(user.CreatePopupMenu, V)
+            declare(user.AppendMenuW, wintypes.BOOL, V, u32, S, ctypes.c_wchar_p)
+            declare(user.TrackPopupMenu, i32, V, u32, i32, i32, i32, V, V)
+            declare(user.DestroyMenu, wintypes.BOOL, V)
+            declare(user.GetCursorPos, wintypes.BOOL, ctypes.POINTER(wintypes.POINT))
+            declare(user.SetForegroundWindow, wintypes.BOOL, V)
+            declare(user.PostMessageW, wintypes.BOOL, V, u32, S, ctypes.c_ssize_t)
+            declare(user.RegisterWindowMessageW, u32, ctypes.c_wchar_p)
+            declare(user.GetSystemMetrics, ctypes.c_int, ctypes.c_int)
+            declare(kernel.GetModuleHandleW, V, ctypes.c_wchar_p)
+            declare(shell.Shell_NotifyIconW, wintypes.BOOL, u32, ctypes.POINTER(NotifyIconData))
+            proc_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, V, u32, S, ctypes.c_ssize_t)
+            self._proc = proc_type(self._wndproc)  # keep a reference or it is freed
+            instance = kernel.GetModuleHandleW(None)
+            cls = WndClass()
+            cls.lpfnWndProc = ctypes.cast(self._proc, V).value
+            cls.hInstance = instance
+            cls.lpszClassName = "RayColorTrayWindow"
+            user.RegisterClassW(ctypes.byref(cls))  # fine if it already exists
+            self.hwnd = user.CreateWindowExW(0, "RayColorTrayWindow", "Ray Color tray",
+                                             0x80000000, 0, 0, 0, 0, None, None, instance, None)
+            if not self.hwnd:
+                return False
+            self.taskbar_created = user.RegisterWindowMessageW("TaskbarCreated")
+            size = user.GetSystemMetrics(49)  # SM_CXSMICON
+            self.icon = user.LoadImageW(None, icon_path, 1, size, size, 0x10)  # from file
+            self.nid = NotifyIconData()
+            self.nid.cbSize = ctypes.sizeof(NotifyIconData)
+            self.nid.hWnd, self.nid.uID = self.hwnd, 1
+            self.nid.uFlags = 0x1 | 0x2 | 0x4  # message, icon, tip
+            self.nid.uCallbackMessage = self.CALLBACK
+            self.nid.hIcon = self.icon
+            self.nid.szTip = tip
+            return bool(self._add())
+        except Exception:
+            self.hwnd = None
+            return False
+
+    def _add(self):
+        return self.shell.Shell_NotifyIconW(0, ctypes.byref(self.nid))  # NIM_ADD
+
+    def _wndproc(self, hwnd, msg, wparam, lparam):
+        try:
+            if msg == self.CALLBACK:
+                event = lparam & 0xFFFF
+                if event in (0x202, 0x203):      # left click / double click
+                    self.on_show()
+                elif event == 0x205:             # right click
+                    self._menu()
+                return 0
+            if msg == getattr(self, "taskbar_created", -1):  # Explorer restarted
+                self._add()
+        except Exception:
+            pass
+        return self.user.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _menu(self):
+        user = self.user
+        point = wintypes.POINT()
+        user.GetCursorPos(ctypes.byref(point))
+        menu = user.CreatePopupMenu()
+        user.AppendMenuW(menu, 0, 1, "Show Ray Color")
+        user.AppendMenuW(menu, 0x800, 0, None)  # separator
+        user.AppendMenuW(menu, 0, 2, "Exit and undo changes")
+        user.SetForegroundWindow(self.hwnd)  # required so the menu closes on outside click
+        chosen = user.TrackPopupMenu(menu, 0x100 | 0x2, point.x, point.y, 0, self.hwnd, None)
+        user.PostMessageW(self.hwnd, 0, 0, 0)
+        user.DestroyMenu(menu)
+        if chosen == 1:
+            self.on_show()
+        elif chosen == 2:
+            self.on_exit()
+
+    def remove(self):
+        try:
+            if self.hwnd and self.nid is not None:
+                self.shell.Shell_NotifyIconW(2, ctypes.byref(self.nid))  # NIM_DELETE
+            if self.icon:
+                self.user.DestroyIcon(self.icon)
+            if self.hwnd:
+                self.user.DestroyWindow(self.hwnd)
+        except Exception:
+            pass
+        self.hwnd = self.icon = None
+
+
+def restore_leftovers(api):
+    """Undo whatever a Ray Color session left behind (used after a forced kill).
+    Reads the same recovery files the app writes before it changes anything."""
+    ramp = read_json(RECOVERY_PATH)
+    if valid_ramp(ramp) and api.set_ramp(ramp):
+        try:
+            RECOVERY_PATH.unlink()
+        except OSError:
+            pass
+    saved = read_json(VIBRANCE_RECOVERY_PATH)
+    if isinstance(saved, dict):
+        level = saved.get("nvidia_level")
+        if isinstance(level, int) and not isinstance(level, bool):
+            if api.vibrance.probe() == VibranceControl.NVIDIA:
+                percent = percent_from_level(level, *api.vibrance.level_range)
+                ok, _msg = api.vibrance.set_percent(percent, exact_level=level)
+                if not ok:
+                    return
+            api.vibrance.close()
+        try:
+            VIBRANCE_RECOVERY_PATH.unlink()
+        except OSError:
+            pass
+    marker = read_json(DISPLAY_MARKER_PATH)
+    if isinstance(marker, dict):
+        if marker.get("mode"):
+            api.restore_mode()
+        original = marker.get("scaling")
+        if isinstance(original, int) and not isinstance(original, bool):
+            api.scaling.current()
+            api.scaling.original, api.scaling.changed = original, True
+            api.scaling.apply(original)
+        try:
+            DISPLAY_MARKER_PATH.unlink()
+        except OSError:
+            pass
+
+
+def run_watchdog(pid):
+    """Tiny helper process: waits for the main app to die, then undoes leftovers. When the
+    app exits normally it has already cleaned up, so this finds nothing and just ends."""
+    api = WinAPI()
+    kernel = api.kernel
+    declare(kernel.OpenProcess, ctypes.c_void_p, u32, wintypes.BOOL, u32)
+    declare(kernel.WaitForSingleObject, u32, ctypes.c_void_p, u32)
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return 1
+    kernel.WaitForSingleObject(handle, 0xFFFFFFFF)
+    time.sleep(0.5)
+    restore_leftovers(api)
+    return 0
+
+
+def start_watchdog():
+    """Launch the helper detached from this process. Best effort; failure is harmless."""
+    command = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        command.append(str(Path(__file__).resolve()))
+    command += ["--watchdog", str(os.getpid())]
+    for flags in (0x8 | 0x200 | 0x01000000, 0x8 | 0x200):  # detached, own group, breakaway
+        try:
+            subprocess.Popen(command, creationflags=flags, close_fds=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            continue
+    return False
+
 
 # ---------------------------------------------------------------- widgets
 
@@ -890,6 +1192,85 @@ def badge(parent, text, color=MUTED):
                     padx=px(8), pady=px(2))
 
 
+ANIMATIONS = True
+
+
+def set_animations(flag):
+    global ANIMATIONS
+    ANIMATIONS = bool(flag)
+
+
+def ease_out(t):
+    return 1 - (1 - t) ** 3
+
+
+def ease_back(t):
+    """Eases out with a small overshoot, for a springy feel."""
+    c1 = 1.70158
+    return 1 + (c1 + 1) * (t - 1) ** 3 + c1 * (t - 1) ** 2
+
+
+def linear(t):
+    return t
+
+
+def mix(first, second, t):
+    """Blend two #RRGGBB colors; t=0 gives first, t=1 gives second."""
+    t = clamp(t, 0.0, 1.0)
+    a = [int(first[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(second[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02X%02X%02X" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def is_hex(color):
+    return isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color) is not None
+
+
+def animate(widget, key, duration, update, done=None, ease=ease_out):
+    """Run update(progress) about every 15 ms for duration ms. A new animation with the same
+    key on the same widget replaces the old one. With animations off it jumps to the end."""
+    jobs = widget.__dict__.setdefault("_anim_jobs", {})
+    old = jobs.pop(key, None)
+    if old is not None:
+        try:
+            widget.after_cancel(old)
+        except tk.TclError:
+            pass
+    if not ANIMATIONS or duration <= 0:
+        update(1.0)
+        if done:
+            done()
+        return
+    start = time.perf_counter()
+
+    def frame():
+        t = min(1.0, (time.perf_counter() - start) * 1000.0 / duration)
+        try:
+            update(ease(t))
+        except tk.TclError:  # the widget was destroyed mid-animation
+            jobs.pop(key, None)
+            return
+        if t < 1.0:
+            jobs[key] = widget.after(15, frame)
+        else:
+            jobs.pop(key, None)
+            if done:
+                done()
+
+    frame()
+
+
+def fade_bg(widget, target, duration=130):
+    try:
+        begin = widget.cget("bg")
+    except tk.TclError:
+        return
+    if not is_hex(begin):
+        widget.configure(bg=target)
+        return
+    animate(widget, "bg", duration, lambda t: widget.configure(bg=mix(begin, target, t)))
+
+
 def style_button(widget, primary=False, selected=False):
     if primary:
         base, hover, fg, border, ring = ORANGE, ORANGE_HI, BG, ORANGE, TEXT
@@ -902,30 +1283,59 @@ def style_button(widget, primary=False, selected=False):
                      highlightbackground=border, highlightcolor=ring)
 
 
+def restyle(widget, **kw):
+    """style_button, but the background fades from its current color."""
+    previous = widget.cget("bg")
+    style_button(widget, **kw)
+    if (ANIMATIONS and widget.winfo_viewable() and is_hex(previous)
+            and previous.upper() != widget.base_color.upper()):
+        widget.configure(bg=previous)
+        fade_bg(widget, widget.base_color, 170)
+
+
 def button(parent, text, command, primary=False, **kw):
     widget = tk.Button(parent, text=text, command=command, relief="flat", bd=0,
                        padx=px(14), pady=px(7), cursor="hand2", highlightthickness=1,
                        disabledforeground=DIM, font=(FONT_SEMI if primary else FONT, 10), **kw)
     style_button(widget, primary)
     widget.bind("<Enter>", lambda _e: str(widget["state"]) != "disabled"
-                and widget.configure(bg=widget.hover_color))
-    widget.bind("<Leave>", lambda _e: widget.configure(bg=widget.base_color))
+                and fade_bg(widget, widget.hover_color, 110))
+    widget.bind("<Leave>", lambda _e: fade_bg(widget, widget.base_color, 170))
     return widget
 
 
-def card(parent, title, hint=None):
-    """A bordered section. Returns its body frame; body.header holds the title row."""
+def card(parent, title, hint=None, collapsed=None):
+    """A bordered section. Returns its body frame; body.header holds the title row.
+    collapsed=True/False makes it expandable (starting closed/open) via a Show/Hide button."""
     outer = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=BORDER,
                      highlightcolor=BORDER)
     outer.pack(fill="x", padx=px(16), pady=(0, px(12)))
     header = tk.Frame(outer, bg=PANEL)
-    header.pack(fill="x", padx=px(16), pady=(px(14), 0))
+    header.pack(fill="x", padx=px(16), pady=(px(14), px(14) if collapsed is not None else 0))
     label(header, title, 11, TEXT, True).pack(side="left")
     if hint:
         note(outer, hint).pack(fill="x", padx=px(16), pady=(px(2), 0))
     body = tk.Frame(outer, bg=PANEL)
-    body.pack(fill="x", padx=px(16), pady=(px(10), px(16)))
+    options = dict(fill="x", padx=px(16), pady=(px(10), px(16)))
+    body.pack(**options)
     body.header = header
+    if collapsed is not None:
+        toggle = tk.Button(header, relief="flat", bd=0, bg=FIELD, fg=MUTED, cursor="hand2",
+                           activebackground=RAISED, activeforeground=TEXT, padx=px(10),
+                           pady=px(2), font=(FONT_SEMI, 9), highlightthickness=1,
+                           highlightbackground=BORDER, highlightcolor=ORANGE_HI)
+
+        def flip(show=None):
+            show = (not body.winfo_manager()) if show is None else show
+            if show:
+                body.pack(**options)
+            else:
+                body.pack_forget()
+            toggle.configure(text="Hide" if show else "Show")
+
+        toggle.configure(command=flip)
+        toggle.pack(side="right")
+        flip(not collapsed)
     return body
 
 
@@ -946,12 +1356,30 @@ class LogoMark(tk.Canvas):
         self.create_oval(c - dot, c - dot, c + dot, c + dot, fill=ORANGE_HI, outline="")
 
 
+class GradientBar(tk.Canvas):
+    """Thin purple-to-orange accent line."""
+
+    def __init__(self, parent, height=2):
+        super().__init__(parent, height=px(height), bg=BG, highlightthickness=0)
+        self.bind("<Configure>", lambda _e: self.redraw())
+
+    def redraw(self):
+        self.delete("all")
+        width, height = max(self.winfo_width(), 2), int(self["height"])
+        steps = min(width, 160)
+        for i in range(steps):
+            self.create_rectangle(i * width / steps, 0, (i + 1) * width / steps + 1, height,
+                                  fill=mix(PURPLE_HI, ORANGE, i / max(steps - 1, 1)), width=0)
+
+
 class Switch(tk.Frame):
-    """On/off toggle with a caption. Bound to a tk.BooleanVar; command fires on user clicks."""
+    """On/off toggle with a caption. Bound to a tk.BooleanVar; command fires on user clicks.
+    The knob slides with a small spring and the track color fades."""
 
     def __init__(self, parent, text, variable, command=None, hint=None):
         super().__init__(parent, bg=parent["bg"])
         self.variable, self.command, self.enabled = variable, command, True
+        self.pos = 1.0 if variable.get() else 0.0
         self.w, self.h = px(40), px(22)
         self.canvas = tk.Canvas(self, width=self.w, height=self.h, bg=self["bg"], bd=0,
                                 highlightthickness=2, highlightbackground=self["bg"],
@@ -967,8 +1395,18 @@ class Switch(tk.Frame):
             widget.bind("<Button-1>", self._toggle)
         self.canvas.bind("<space>", self._toggle)
         self.canvas.bind("<Return>", self._toggle)
-        variable.trace_add("write", lambda *_a: self.redraw())
+        variable.trace_add("write", lambda *_a: self._sync())
         self.redraw()
+
+    def _sync(self):
+        target = 1.0 if self.variable.get() else 0.0
+        start = self.pos
+
+        def step(t):
+            self.pos = start + (target - start) * t
+            self.redraw()
+
+        animate(self.canvas, "pos", 200, step, ease=ease_back)
 
     def set_enabled(self, enabled):
         self.enabled = enabled
@@ -987,11 +1425,11 @@ class Switch(tk.Frame):
         return "break"
 
     def redraw(self):
-        c, on = self.canvas, self.variable.get()
+        c, p = self.canvas, clamp(self.pos, 0.0, 1.0)
         c.delete("all")
-        off_fill = FIELD if self.enabled else PANEL
-        track = (ORANGE if self.enabled else DIM) if on else off_fill
-        edge = track if on else BORDER
+        on_color = ORANGE if self.enabled else DIM
+        track = mix(FIELD if self.enabled else PANEL, on_color, p)
+        edge = mix(BORDER, on_color, p)
         o = 3  # canvas highlight ring takes 2px; keep the pill inside it
         w, h = self.w, self.h
         c.create_oval(o, o, h - 1, h - 1, fill=track, outline=edge)
@@ -1000,33 +1438,36 @@ class Switch(tk.Frame):
         c.create_line(h / 2, o, w - h / 2, o, fill=edge)
         c.create_line(h / 2, h - 1, w - h / 2, h - 1, fill=edge)
         r = (h - 1 - o) / 2 - px(3)
-        cx = (w - h / 2 - 1) if on else (h / 2 + 1)
+        cx = (h / 2 + 1) + ((w - h / 2 - 1) - (h / 2 + 1)) * self.pos
         cy = (h - 1 + o) / 2
         c.create_oval(cx - r, cy - r, cx + r, cy + r, outline="",
-                      fill=BG if on else (MUTED if self.enabled else DIM))
+                      fill=mix(MUTED if self.enabled else DIM, BG, p))
 
 
 class Segmented(tk.Frame):
-    """A row of mutually exclusive options."""
+    """A row (or grid) of mutually exclusive options; the selection color fades."""
 
-    def __init__(self, parent, options, value, command):
+    def __init__(self, parent, options, value, command, columns=None):
         super().__init__(parent, bg=BORDER, padx=1, pady=1)
+        columns = columns or len(options)
         self.command, self.value, self.buttons = command, value, {}
         for column, option in enumerate(options):
             widget = tk.Button(self, text=option, relief="flat", bd=0, padx=px(10),
                                pady=px(7), cursor="hand2", highlightthickness=1,
                                font=(FONT, 10), command=lambda o=option: self._pick(o))
-            widget.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 1, 0))
-            self.columnconfigure(column, weight=1, uniform="segment")
-            widget.bind("<Enter>", lambda _e, w=widget: w.configure(bg=w.hover_color))
-            widget.bind("<Leave>", lambda _e, w=widget: w.configure(bg=w.base_color))
+            row, col = divmod(column, columns)
+            widget.grid(row=row, column=col, sticky="ew",
+                        padx=(0 if col == 0 else 1, 0), pady=(0 if row == 0 else 1, 0))
+            self.columnconfigure(col, weight=1, uniform="segment")
+            widget.bind("<Enter>", lambda _e, w=widget: fade_bg(w, w.hover_color, 110))
+            widget.bind("<Leave>", lambda _e, w=widget: fade_bg(w, w.base_color, 170))
             self.buttons[option] = widget
         self.set(value)
 
     def set(self, value):
         self.value = value
         for option, widget in self.buttons.items():
-            style_button(widget, selected=option == value)
+            restyle(widget, selected=option == value)
             widget.configure(highlightbackground=widget.base_color,
                              font=(FONT_SEMI if option == value else FONT, 10))
 
@@ -1038,8 +1479,9 @@ class Segmented(tk.Frame):
 class Slider(tk.Frame):
     """Orange slider with a value pill. on_change fires only for user input, never for set().
 
-    default: draws a small tick and lets a double-click reset the value.
-    fmt: turns the value into the text shown in the pill."""
+    default: draws a small notch and lets a double-click reset the value.
+    fmt: turns the value into the text shown in the pill.
+    set(value, animate=True) glides the knob there; the knob grows when hovered or dragged."""
 
     def __init__(self, parent, text, low, high, step, value, on_change, fmt=None, default=None):
         super().__init__(parent, bg=parent["bg"])
@@ -1047,6 +1489,7 @@ class Slider(tk.Frame):
         self.default, self.enabled = default, True
         self.fmt = fmt or ((lambda v: f"{v:.2f}") if step < 1 else str)
         self.pad = px(10)
+        self.hot, self.inside, self.dragging = 0.0, False, False
         top = tk.Frame(self, bg=self["bg"])
         top.pack(fill="x")
         self.caption = label(top, text, 10, MUTED)
@@ -1059,9 +1502,12 @@ class Slider(tk.Frame):
         self.canvas.pack(fill="x", pady=(px(2), 0))
         c = self.canvas
         c.bind("<Configure>", lambda _e: self.redraw())
-        c.bind("<Button-1>", self._click)
+        c.bind("<Button-1>", self._press)
         c.bind("<B1-Motion>", self._click)
+        c.bind("<ButtonRelease-1>", self._release)
         c.bind("<Double-Button-1>", self._reset)
+        c.bind("<Enter>", lambda _e: self._hover(True))
+        c.bind("<Leave>", lambda _e: self._hover(False))
         c.bind("<FocusIn>", lambda _e: self.redraw())
         c.bind("<FocusOut>", lambda _e: self.redraw())
         for key, delta in (("<Left>", -1), ("<Down>", -1), ("<Right>", 1), ("<Up>", 1),
@@ -1069,14 +1515,31 @@ class Slider(tk.Frame):
             c.bind(key, lambda _e, d=delta: self._user(self.value + d * self.step))
         c.bind("<Home>", lambda _e: self._user(self.low))
         c.bind("<End>", lambda _e: self._user(self.high))
-        self.set(value)
+        self.value = self._quantize(value)
+        self.shown = float(self.value)
+        self.readout.configure(text=self.fmt(self.value))
 
-    def set(self, value):
+    def _quantize(self, value):
         value = clamp(value, self.low, self.high)
         value = round(round(value / self.step) * self.step, 2)
-        self.value = value if self.step < 1 else int(value)
-        self.readout.configure(text=self.fmt(self.value))
-        self.redraw()
+        return value if self.step < 1 else int(value)
+
+    def set(self, value, animate=False):
+        self.value = self._quantize(value)
+        if animate:
+            start, target = self.shown, float(self.value)
+
+            def step(t):
+                self.shown = start + (target - start) * t
+                self.readout.configure(text=self.fmt(self._quantize(self.shown)))
+                self.redraw()
+
+            animate_fn = globals()["animate"]
+            animate_fn(self.canvas, "glide", 260, step)
+        else:
+            self.shown = float(self.value)
+            self.readout.configure(text=self.fmt(self.value))
+            self.redraw()
 
     def set_enabled(self, enabled):
         self.enabled = enabled
@@ -1084,6 +1547,19 @@ class Slider(tk.Frame):
         self.readout.configure(fg=ORANGE_HI if enabled else DIM)
         self.canvas.configure(cursor="hand2" if enabled else "arrow", takefocus=1 if enabled else 0)
         self.redraw()
+
+    def _hover(self, inside):
+        self.inside = inside
+        self._grow(1.0 if inside or self.dragging else 0.0)
+
+    def _grow(self, target):
+        start = self.hot
+
+        def step(t):
+            self.hot = start + (target - start) * t
+            self.redraw()
+
+        animate(self.canvas, "hot", 140, step)
 
     def _x(self, value, width):
         return self.pad + (width - 2 * self.pad) * (value - self.low) / (self.high - self.low)
@@ -1093,7 +1569,7 @@ class Slider(tk.Frame):
         c.delete("all")
         width = max(c.winfo_width(), px(60))
         mid = px(14)
-        track, x = px(4), self._x(self.value, width)
+        track, x = px(4), self._x(self.shown, width)
         live = self.enabled
         c.create_line(self.pad, mid, width - self.pad, mid, fill="#44326B", width=track,
                       capstyle="round")
@@ -1102,12 +1578,24 @@ class Slider(tk.Frame):
         if self.default is not None:  # small notch under the track marks the starting value
             tick = self._x(self.default, width)
             c.create_line(tick, mid + px(7), tick, mid + px(12), fill=MUTED, width=2)
-        r = px(8)
-        if live and c.focus_displayof() == c:
-            c.create_oval(x - r - px(4), mid - r - px(4), x + r + px(4), mid + r + px(4),
-                          outline=PURPLE_HI, width=2)
+        r = px(8) + px(2) * self.hot
+        if live:
+            focused = c.focus_displayof() == c
+            halo = PURPLE_HI if focused else mix(self["bg"], PURPLE_HI, self.hot)
+            if focused or self.hot > 0.02:
+                c.create_oval(x - r - px(4), mid - r - px(4), x + r + px(4), mid + r + px(4),
+                              outline=halo, width=2)
         c.create_oval(x - r, mid - r, x + r, mid + r, fill=TEXT if live else MUTED,
                       outline=ORANGE if live else BORDER, width=px(2))
+
+    def _press(self, event):
+        self.dragging = True
+        self._grow(1.0)
+        self._click(event)
+
+    def _release(self, _event):
+        self.dragging = False
+        self._grow(1.0 if self.inside else 0.0)
 
     def _click(self, event):
         if not self.enabled:
@@ -1119,13 +1607,13 @@ class Slider(tk.Frame):
 
     def _reset(self, _event):
         if self.enabled and self.default is not None:
-            self._user(self.default)
+            self._user(self.default, animate=True)
 
-    def _user(self, value):
+    def _user(self, value, animate=False):
         if not self.enabled:
             return
         before = self.value
-        self.set(value)
+        self.set(value, animate=animate)
         if self.value != before:
             self.on_change(self.value)
 
@@ -1252,7 +1740,9 @@ class RayColorApp:
         self.native_size = None
         self.save_job = self.color_job = self.confirm_job = self.vibrance_job = None
         self.events = queue.Queue()
+        self.tray_ok = False
 
+        self._apply_animation_pref()
         self._load_original_ramp()
         self._probe_vibrance()
         self._build_ui()
@@ -1261,7 +1751,7 @@ class RayColorApp:
         root.bind("<F8>", lambda _e: self.toggle_crosshair())
         for number, name in enumerate(self.pages, 1):
             root.bind(f"<Control-Key-{number}>", lambda _e, n=name: self.show_page(n))
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.protocol("WM_DELETE_WINDOW", self.hide_window)  # X = keep running in background
         root.bind_all("<MouseWheel>", self._wheel)
         atexit.register(self.cleanup)
         if failed:
@@ -1269,6 +1759,10 @@ class RayColorApp:
         if self.config["color"]["apply_on_start"]:
             self.apply_colors()
             self.apply_vibrance()
+        if self.config["crosshair"]["enabled"]:
+            self.toggle_crosshair()  # restore last session's crosshair
+        self.tray_ok = api.create_tray(str(resource_path("ray_color.ico")), APP_NAME,
+                                       lambda: self.events.put(10), lambda: self.events.put(11))
         self._poll_events()
         self._keep_overlay()
 
@@ -1295,12 +1789,17 @@ class RayColorApp:
         LogoMark(header).pack(side="left", padx=(px(18), px(12)), pady=px(12))
         titles = tk.Frame(header, bg=PANEL)
         titles.pack(side="left", pady=px(10))
+        button(header, "Quit", self.quit_app).pack(side="right", padx=(px(6), px(16)))
+        button(header, "Reset all", self.reset_all).pack(side="right", padx=px(6))
+        self.header_toggle = button(header, "Crosshair: OFF", self.toggle_crosshair)
+        self.header_toggle.pack(side="right", padx=px(6))
         label(titles, APP_NAME, 18, TEXT, True).pack(anchor="w")
         label(titles, "Crosshair, resolution and display color utility", 9, DIM).pack(anchor="w")
-        tk.Frame(root, bg=BORDER, height=1).pack(fill="x")
+        GradientBar(root).pack(fill="x")
 
-        tabs = tk.Frame(root, bg=BG)
+        tabs = self.tabs = tk.Frame(root, bg=BG)
         tabs.pack(fill="x", padx=px(10), pady=(px(6), 0))
+        self.tab_indicator = tk.Frame(tabs, bg=ORANGE, height=px(3))
         tk.Frame(root, bg=BORDER, height=1).pack(fill="x")
 
         # Footer is packed before the pages so it can never be squeezed off screen.
@@ -1314,12 +1813,16 @@ class RayColorApp:
         self.status_dot.pack(side="left", padx=(0, px(8)), pady=(px(3), 0), anchor="n")
         self.status_label = note(line, "Ready.", TEXT, 10)
         self.status_label.pack(side="left", fill="x", expand=True)
+        self.anim_var = tk.BooleanVar(value=self.config["ui"]["animations"])
+        Switch(line, "Animations", self.anim_var, self.set_animations_pref).pack(side="right")
         note(footer, DISCLAIMER, DIM, 8).pack(fill="x", padx=px(16), pady=(0, px(8)))
+        self.status_level = "info"
         self.status("Ready.")
 
         holder = tk.Frame(root, bg=BG)
         holder.pack(fill="both", expand=True)
-        self.pages, self.tab_buttons, self.tab_lines = {}, {}, {}
+        self.pages, self.tab_buttons, self.tab_lines, self.tab_cells = {}, {}, {}, {}
+        self.current_page = None
         builders = (("Crosshair", self._build_crosshair),
                     ("Resolution", self._build_resolution),
                     ("Display Colors", self._build_colors))
@@ -1330,28 +1833,86 @@ class RayColorApp:
             self.pages[name] = page
             cell = tk.Frame(tabs, bg=BG)
             cell.pack(side="left", padx=(0, px(4)))
+            self.tab_cells[name] = cell
             tab = tk.Button(cell, text=name, command=lambda n=name: self.show_page(n),
                             relief="flat", bd=0, bg=BG, activebackground=BG, fg=MUTED,
-                            activeforeground=TEXT, padx=px(14), pady=px(8), cursor="hand2",
+                            activeforeground=TEXT, padx=px(14), pady=(px(8)), cursor="hand2",
                             highlightthickness=1, highlightbackground=BG,
                             highlightcolor=ORANGE_HI, font=(FONT_SEMI, 10))
-            tab.pack()
-            underline = tk.Frame(cell, bg=BG, height=px(3))
-            underline.pack(fill="x")
+            tab.pack(pady=(0, px(3)))
+            underline = None
             tab.bind("<Enter>", lambda _e, n=name: self.tab_buttons[n].configure(fg=TEXT))
             tab.bind("<Leave>", lambda _e, n=name: self._tab_color(n))
             self.tab_buttons[name], self.tab_lines[name] = tab, underline
-        self.show_page("Crosshair")
+        self.root.update_idletasks()
+        self.show_page("Crosshair", animate=False)
+        self._fade_in()
+
+    def set_animations_pref(self):
+        self.config["ui"]["animations"] = self.anim_var.get()
+        self._apply_animation_pref()
+        self.schedule_save()
+
+    def _apply_animation_pref(self):
+        system = getattr(self.api, "animations_enabled", lambda: True)()
+        set_animations(self.config["ui"]["animations"] and system)
+
+    def _fade_in(self):
+        """Fade the window in from transparent; always ends fully opaque."""
+        try:
+            self.root.attributes("-alpha", 0.0 if ANIMATIONS else 1.0)
+        except tk.TclError:
+            return
+
+        def step(t):
+            self.root.attributes("-alpha", t)
+
+        def finish():
+            try:
+                self.root.attributes("-alpha", 1.0)
+            except tk.TclError:
+                pass
+
+        animate(self.root, "fade", 260, step, done=finish)
+        self.root.after(900, finish)  # safety net
+
+    def _move_indicator(self, name, animate_it=True):
+        cell = self.tab_cells[name]
+        x, w = cell.winfo_x(), cell.winfo_width()
+        ind = self.tab_indicator
+        ind.lift()
+        if not ind.winfo_ismapped() or not animate_it:
+            ind.place(x=x, rely=1.0, anchor="sw", width=w, height=px(3))
+            return
+        x0, w0 = ind.winfo_x(), ind.winfo_width()
+        animate(ind, "move", 260, lambda t: ind.place(
+            x=round(x0 + (x - x0) * t), rely=1.0, anchor="sw",
+            width=round(w0 + (w - w0) * t), height=px(3)), ease=ease_back)
 
     def _tab_color(self, name):
         active = self.pages[name] is self.current_page
         self.tab_buttons[name].configure(fg=TEXT if active else MUTED)
 
-    def show_page(self, name):
-        self.current_page = self.pages[name]
-        self.current_page.tkraise()
+    def show_page(self, name, animate=True):
+        new, old = self.pages[name], self.current_page
+        self.current_page = new
+        order = list(self.pages)
+        old_name = next((k for k, v in self.pages.items() if v is old), name)
+        new.tkraise()
+        if animate and old is not None and old is not new and ANIMATIONS:
+            direction = 1 if order.index(name) > order.index(old_name) else -1
+            offset = px(28) * direction
+
+            def slide(t):
+                new.place_configure(x=round(offset * (1 - t)))
+
+            def settle():
+                new.place_configure(x=0)
+
+            animate_fn = globals()["animate"]
+            animate_fn(new, "slide", 230, slide, done=settle)
+        self._move_indicator(name, animate)
         for key in self.pages:
-            self.tab_lines[key].configure(bg=ORANGE if key == name else BG)
             self._tab_color(key)
 
     def _wheel(self, event):
@@ -1360,10 +1921,28 @@ class RayColorApp:
 
     def status(self, message, level="info"):
         self.status_label.configure(text=message)
-        self.status_dot.delete("all")
-        size = px(10)
-        self.status_dot.create_oval(1, 1, size - 1, size - 1, fill=STATUS_COLORS[level],
-                                    outline="")
+        before = STATUS_COLORS[getattr(self, "status_level", "info")]
+        after = STATUS_COLORS[level]
+        self.status_level = level
+        dot, size = self.status_dot, px(10)
+
+        def draw(t):
+            dot.delete("all")
+            # an expanding ring that fades away, around a dot that tweens to its new color
+            if t < 1.0:
+                grow = size / 2 * (0.4 + 0.6 * t) + 0.5
+                c = size / 2
+                dot.create_oval(c - grow, c - grow, c + grow, c + grow, width=1,
+                                outline=mix(after, PANEL, t))
+            r = size / 2 - 1.5
+            c = size / 2
+            dot.create_oval(c - r, c - r, c + r, c + r, fill=mix(before, after, t), outline="")
+            if level in ("warn", "error"):
+                self.status_label.configure(fg=mix(after, TEXT, t))
+            else:
+                self.status_label.configure(fg=TEXT)
+
+        animate(dot, "pulse", 500, draw)
 
     def schedule_save(self):
         if self.save_job:
@@ -1379,33 +1958,52 @@ class RayColorApp:
     # ----- crosshair
     def _build_crosshair(self, page):
         cfg = self.config["crosshair"]
-        body = card(page, "Crosshair overlay")
+        self.cross_sliders = {}
+        self.preview_bg = "Dark"
+
+        body = card(page, "Crosshair")
         self.overlay_badge = badge(body.header, "OFF")
         self.overlay_badge.pack(side="right")
         self.toggle_button = button(body, "Turn crosshair ON", self.toggle_crosshair, True)
         self.toggle_button.pack(fill="x")
-        note(body, "Hotkeys: Ctrl+Alt+X anywhere, F8 in this window. Visible over desktop, "
-                   "windowed and borderless apps, not exclusive fullscreen.").pack(
-            fill="x", pady=(px(8), 0))
+        note(body, "Shortcut: Ctrl+Alt+X from anywhere (F8 in this window). Shows over the "
+                   "desktop and windowed or borderless games.").pack(fill="x", pady=(px(8), 0))
 
-        body = card(page, "Shape and preview")
-        self.preview = tk.Canvas(body, height=px(150), bg="#0D0817", highlightthickness=1,
-                                 highlightbackground=BORDER)
+        body = card(page, "Preview")
+        self.preview = tk.Canvas(body, height=px(150), bg=PREVIEW_BGS["Dark"][0],
+                                 highlightthickness=1, highlightbackground=BORDER)
         self.preview.pack(fill="x")
         self.preview.bind("<Configure>", lambda _e: self.refresh_preview())
+        row = tk.Frame(body, bg=PANEL)
+        row.pack(fill="x", pady=(px(10), 0))
+        label(row, "Preview on", 9, DIM).pack(side="left", padx=(0, px(10)))
+        Segmented(row, tuple(PREVIEW_BGS), self.preview_bg, self.set_preview_bg).pack(side="left")
+
+        body = card(page, "Quick styles", "Start from a look, then tweak it below.")
+        grid = tk.Frame(body, bg=PANEL)
+        grid.pack(fill="x")
+        for index, name in enumerate(CROSS_PRESETS):
+            button(grid, name, lambda n=name: self.use_cross_preset(n)).grid(
+                row=index // 4, column=index % 4, sticky="ew", padx=px(3), pady=px(3))
+        for column in range(4):
+            grid.columnconfigure(column, weight=1, uniform="cross_preset")
+
+        body = card(page, "Shape")
         self.shape_control = Segmented(body, SHAPES, cfg["shape"],
-                                       lambda value: self.set_cross("shape", value))
-        self.shape_control.pack(fill="x", pady=(px(12), 0))
+                                       lambda value: self.set_cross("shape", value), columns=4)
+        self.shape_control.pack(fill="x")
         self.outline_var = tk.BooleanVar(value=cfg["outline"])
         Switch(body, "Black outline", self.outline_var,
                lambda: self.set_cross("outline", self.outline_var.get()),
                "Keeps the crosshair readable on bright scenes.").pack(fill="x", pady=(px(12), 0))
 
-        body = card(page, "Dimensions", "Double-click a slider to jump back to its starting value.")
+        body = card(page, "Size and look", "Double-click a slider to reset it.")
         for key, (text, low, high, step) in CROSS_RANGES.items():
-            Slider(body, text, low, high, step, cfg[key],
-                   lambda value, k=key: self.set_cross(k, value),
-                   default=DEFAULT_CONFIG["crosshair"][key]).pack(fill="x", pady=px(4))
+            slider = Slider(body, text, low, high, step, cfg[key],
+                            lambda value, k=key: self.set_cross(k, value),
+                            default=DEFAULT_CONFIG["crosshair"][key])
+            slider.pack(fill="x", pady=px(4))
+            self.cross_sliders[key] = slider
 
         body = card(page, "Color")
         grid = tk.Frame(body, bg=PANEL)
@@ -1425,6 +2023,51 @@ class RayColorApp:
         button(row, "Custom color...", self.pick_color).pack(side="left")
         self.color_chip = tk.Label(row, width=12, font=(FONT_SEMI, 9), pady=px(5))
         self.color_chip.pack(side="left", padx=px(12), fill="y")
+
+        body = card(page, "Advanced: position and details", collapsed=True)
+        monitors = self.api.monitors()
+        if len(monitors) > 1:
+            label(body, "Show the crosshair on", 10, MUTED).pack(fill="x", pady=(0, px(4)))
+            names = tuple(f"Monitor {i + 1}" + (" (main)" if m[4] else "")
+                          for i, m in enumerate(monitors))
+            self.monitor_control = Segmented(
+                body, names, names[min(cfg["monitor"], len(names) - 1)],
+                lambda value, n=names: self.set_cross("monitor", n.index(value)), columns=3)
+            self.monitor_control.pack(fill="x", pady=(0, px(8)))
+        else:
+            note(body, "One monitor detected. A second monitor will add a chooser here.").pack(
+                fill="x", pady=(0, px(8)))
+        for key, (text, low, high, step) in CROSS_ADVANCED.items():
+            slider = Slider(body, text, low, high, step, cfg[key],
+                            lambda value, k=key: self.set_cross(k, value),
+                            default=DEFAULT_CONFIG["crosshair"][key])
+            slider.pack(fill="x", pady=px(4))
+            self.cross_sliders[key] = slider
+        row = tk.Frame(body, bg=PANEL)
+        row.pack(fill="x", pady=(px(8), 0))
+        button(row, "Locate crosshair", self.locate_crosshair).pack(side="left")
+        button(row, "Re-center", self.recenter_crosshair).pack(side="left", padx=px(8))
+        note(body, "Locate flashes a big ring exactly where the crosshair is drawn.").pack(
+            fill="x", pady=(px(8), 0))
+
+        body = card(page, "Crosshair not showing?", collapsed=True)
+        for tip in (
+            "Click Locate crosshair above. If the ring appears on your desktop but not in the "
+            "game, the game is drawing over overlays.",
+            "Exclusive fullscreen hides every overlay. Switch the game to Borderless or "
+            "Windowed. Windows 'Fullscreen optimizations' can also hide overlays: right-click "
+            "the game's exe > Properties > Compatibility.",
+            "Game on another monitor? Pick that monitor under Advanced.",
+            "Game running as administrator? Run Ray Color as administrator too, or Windows "
+            "may block the shortcuts.",
+            "Shortcut does nothing? Another app may own Ctrl+Alt+X; the status bar says so at "
+            "launch. The Crosshair button always works.",
+        ):
+            note(body, "\u2022  " + tip, TEXT).pack(fill="x", pady=px(2))
+        self.refresh_preview()
+
+    def set_preview_bg(self, name):
+        self.preview_bg = name
         self.refresh_preview()
 
     def set_cross(self, key, value):
@@ -1432,6 +2075,25 @@ class RayColorApp:
         self.refresh_preview()
         self.draw_overlay()
         self.schedule_save()
+
+    def use_cross_preset(self, name):
+        cfg = self.config["crosshair"]
+        cfg.update(CROSS_PRESETS[name])
+        for key, slider in self.cross_sliders.items():
+            slider.set(cfg[key], animate=True)
+        self.shape_control.set(cfg["shape"])
+        self.refresh_preview()
+        self.draw_overlay()
+        self.schedule_save()
+        self.status(f"Crosshair style: {name}.", "ok")
+
+    def recenter_crosshair(self):
+        for key in ("offset_x", "offset_y"):
+            self.config["crosshair"][key] = 0
+            self.cross_sliders[key].set(0, animate=True)
+        self.draw_overlay()
+        self.schedule_save()
+        self.status("Crosshair re-centered.", "ok")
 
     def pick_swatch(self, color, name):
         self.set_cross("color", color)
@@ -1446,15 +2108,17 @@ class RayColorApp:
     def refresh_preview(self):
         cfg = self.config["crosshair"]
         canvas = self.preview
+        background, grid_color, axis_color = PREVIEW_BGS[self.preview_bg]
+        canvas.configure(bg=background)
         canvas.delete("all")
         width, height = max(canvas.winfo_width(), px(100)), max(canvas.winfo_height(), px(100))
         grid = px(22)
         for x in range(0, width, grid):
-            canvas.create_line(x, 0, x, height, fill="#171027", tags="grid")
+            canvas.create_line(x, 0, x, height, fill=grid_color, tags="grid")
         for y in range(0, height, grid):
-            canvas.create_line(0, y, width, y, fill="#171027", tags="grid")
-        canvas.create_line(width // 2, 0, width // 2, height, fill="#241A3A", tags="grid")
-        canvas.create_line(0, height // 2, width, height // 2, fill="#241A3A", tags="grid")
+            canvas.create_line(0, y, width, y, fill=grid_color, tags="grid")
+        canvas.create_line(width // 2, 0, width // 2, height, fill=axis_color, tags="grid")
+        canvas.create_line(0, height // 2, width, height // 2, fill=axis_color, tags="grid")
         draw_crosshair(canvas, 0, cfg)
         for item in canvas.find_all():
             if "grid" not in canvas.gettags(item):
@@ -1467,37 +2131,50 @@ class RayColorApp:
                 chip.configure(highlightbackground=TEXT if swatch.lower() == color.lower()
                                else PANEL)
 
+    def _ensure_overlay(self):
+        if self.overlay is None:
+            self.overlay = tk.Toplevel(self.root)
+            self.overlay.withdraw()
+            self.overlay.overrideredirect(True)
+            self.overlay.configure(bg=OVERLAY_KEY)
+            self.overlay.attributes("-topmost", True)
+            self.overlay_canvas = tk.Canvas(self.overlay, bg=OVERLAY_KEY,
+                                            highlightthickness=0, bd=0)
+            self.overlay_canvas.pack(fill="both", expand=True)
+            self.overlay.update_idletasks()  # create the real window while it is still hidden
+
     def toggle_crosshair(self):
         self.crosshair_on = not self.crosshair_on
         if self.crosshair_on:
             previous = self.api.foreground_window()
-            if self.overlay is None:
-                self.overlay = tk.Toplevel(self.root)
-                self.overlay.withdraw()
-                self.overlay.overrideredirect(True)
-                self.overlay.configure(bg=OVERLAY_KEY)
-                self.overlay.attributes("-topmost", True)
-                self.overlay_canvas = tk.Canvas(self.overlay, bg=OVERLAY_KEY,
-                                                highlightthickness=0, bd=0)
-                self.overlay_canvas.pack(fill="both", expand=True)
-            self.overlay.deiconify()
+            self._ensure_overlay()
+            self.draw_overlay()                 # click-through + transparent BEFORE it is shown,
+            self.overlay.deiconify()            # so it can never grab focus or flash a black box
             self.overlay.update_idletasks()
-            self.draw_overlay()
-            self.api.focus_window(previous)  # never steal focus from the app in front
+            ok = self._style_overlay()
+            self.api.focus_window(previous)     # never steal focus from the app in front
+            if not ok:
+                self.status("Windows would not make the crosshair click-through. Open "
+                            "'Crosshair not showing?' below for fixes.", "warn")
         elif self.overlay is not None:
             self.overlay.withdraw()
-        text = "Turn crosshair OFF" if self.crosshair_on else "Turn crosshair ON"
-        self.toggle_button.configure(text=text)
-        self.overlay_badge.configure(text="ON" if self.crosshair_on else "OFF",
-                                     fg=OK if self.crosshair_on else MUTED)
-        self.status(f"Crosshair {'on' if self.crosshair_on else 'off'}.",
-                    "ok" if self.crosshair_on else "info")
+        self.config["crosshair"]["enabled"] = self.crosshair_on
+        self.schedule_save()
+        on = self.crosshair_on
+        self.toggle_button.configure(text="Turn crosshair OFF" if on else "Turn crosshair ON")
+        self.header_toggle.configure(text="Crosshair: ON" if on else "Crosshair: OFF")
+        restyle(self.header_toggle, primary=on)
+        self.overlay_badge.configure(text="ON" if on else "OFF", fg=OK if on else MUTED)
+        if on or not self.status_label["text"].startswith("Windows would not"):
+            self.status(f"Crosshair {'on' if on else 'off'}.", "ok" if on else "info")
 
     def overlay_geometry(self):
         cfg = self.config["crosshair"]
-        size = 2 * (cfg["size"] + cfg["gap"] + cfg["thickness"] + 4)
-        width, height = self.api.screen_size()
-        return size, width // 2 - size // 2, height // 2 - size // 2
+        size = 2 * (cfg["size"] + cfg["gap"] + cfg["thickness"] + cfg["outline_width"] + 4)
+        monitors = self.api.monitors()
+        left, top, width, height = monitors[min(cfg["monitor"], len(monitors) - 1)][:4]
+        return (size, left + width // 2 - size // 2 + cfg["offset_x"],
+                top + height // 2 - size // 2 + cfg["offset_y"])
 
     def draw_overlay(self):
         if self.overlay is None:
@@ -1506,19 +2183,45 @@ class RayColorApp:
         self.overlay_canvas.delete("all")
         draw_crosshair(self.overlay_canvas, size // 2, self.config["crosshair"])
         self.overlay.geometry(f"{size}x{size}+{x}+{y}")
-        if self.overlay.state() == "normal":  # style only once the real window exists
-            self._style_overlay()
+        self._style_overlay()
 
     def _style_overlay(self):
         size, x, y = self.overlay_geometry()
-        self.api.make_overlay(self.overlay_canvas.winfo_id(), x, y, size, OVERLAY_KEY,
-                              self.config["crosshair"]["opacity"])
+        return self.api.make_overlay(self.overlay_canvas.winfo_id(), x, y, size, OVERLAY_KEY,
+                                     self.config["crosshair"]["opacity"])
 
     def _keep_overlay(self):
-        """Stay centered and on top, including after a resolution change."""
+        """Stay in place and on top, including after resolution or monitor changes."""
         if self.crosshair_on and self.overlay is not None:
             self._style_overlay()
         self.root.after(1000, self._keep_overlay)
+
+    def locate_crosshair(self):
+        """Flash a large ring at the crosshair's exact position for a moment."""
+        size0, x0, y0 = self.overlay_geometry()
+        size = px(240)
+        window = tk.Toplevel(self.root)
+        window.withdraw()
+        window.overrideredirect(True)
+        window.configure(bg=OVERLAY_KEY)
+        window.attributes("-topmost", True)
+        canvas = tk.Canvas(window, bg=OVERLAY_KEY, highlightthickness=0, bd=0)
+        canvas.pack(fill="both", expand=True)
+        mid, ring = size // 2, size // 2 - px(8)
+        canvas.create_oval(mid - ring, mid - ring, mid + ring, mid + ring, outline="#000000",
+                           width=px(10))
+        canvas.create_oval(mid - ring, mid - ring, mid + ring, mid + ring, outline=ORANGE_HI,
+                           width=px(6))
+        window.geometry(f"{size}x{size}+{x0 + size0 // 2 - mid}+{y0 + size0 // 2 - mid}")
+        window.update_idletasks()
+        self.api.make_overlay(canvas.winfo_id(), x0 + size0 // 2 - mid, y0 + size0 // 2 - mid,
+                              size, OVERLAY_KEY, 100)
+        window.deiconify()
+        self.api.make_overlay(canvas.winfo_id(), x0 + size0 // 2 - mid, y0 + size0 // 2 - mid,
+                              size, OVERLAY_KEY, 100)
+        self.root.after(1600, window.destroy)
+        self.status("Flashing a ring where the crosshair is. Nothing visible? Check the monitor "
+                    "choice under Advanced.", "info")
 
     # ----- resolution
     def _build_resolution(self, page):
@@ -1648,7 +2351,7 @@ class RayColorApp:
     def update_aspect(self):
         size = self.entered_resolution()
         for preset, widget in self.preset_buttons.items():
-            style_button(widget, selected=preset == size)
+            restyle(widget, selected=preset == size)
         if size is None:
             self.aspect_label.configure(text="Enter a valid width and height.")
             self.stretch_info.configure(text="")
@@ -1689,6 +2392,7 @@ class RayColorApp:
             self.status(message, "warn")
             return
         self.resolution_changed = True
+        self._sync_marker()
         self.status(message, "ok")
         # Windows can reset scaling while it switches modes, so set it again right after.
         self.root.after(450, lambda: self._finish_apply(message))
@@ -1717,6 +2421,17 @@ class RayColorApp:
         window.attributes("-topmost", True)
         message = label(window, "", 12, TEXT, True)
         message.pack(padx=px(28), pady=(px(22), px(14)))
+        bar = tk.Canvas(window, width=px(260), height=px(5), bg=FIELD, highlightthickness=0)
+        bar.pack(pady=(0, px(16)))
+
+        def draw_bar(fraction):
+            bar.delete("all")
+            bar.create_rectangle(0, 0, px(260) * fraction, px(5), width=0,
+                                 fill=mix(ERROR, ORANGE, fraction))
+
+        draw_bar(1.0)
+        if ANIMATIONS:
+            animate(bar, "count", 10000, lambda t: draw_bar(1 - t), ease=linear)
         row = tk.Frame(window, bg=PANEL)
         row.pack(pady=(0, px(20)))
         button(row, "Keep", self.keep_resolution).pack(side="left", padx=px(6))
@@ -1731,6 +2446,8 @@ class RayColorApp:
                 self.revert_resolution()
                 return
             message.configure(text=f"Keep these display settings?\nReverting in {seconds} seconds.")
+            if not ANIMATIONS:
+                draw_bar(seconds / 10)
             self.confirm_job = self.root.after(1000, countdown, seconds - 1)
 
         def place():
@@ -1800,6 +2517,7 @@ class RayColorApp:
         target = ScalingControl.STRETCHED if want else self.api.scaling.restore_target()
         ok, message = self.api.scaling.apply(target)
         self.refresh_scaling()  # always show the truth, including after a refusal
+        self._sync_marker()
         if ok:
             self.status(("Stretched scaling on. " if want else "Stretched scaling off. ")
                         + "Ctrl+Alt+N puts everything back.", "ok")
@@ -1811,6 +2529,7 @@ class RayColorApp:
         if not ok:
             self.status(message, "warn")
         self.refresh_scaling()
+        self._sync_marker()
 
     # ----- colors
     def _load_original_ramp(self):
@@ -1851,13 +2570,17 @@ class RayColorApp:
         note(body, "Emergency hotkey: Ctrl+Alt+R. Gamma, color and vibrance changes are undone "
                    "when you exit Ray Color.").pack(fill="x", pady=(px(8), 0))
 
-        body = card(page, "Presets")
-        row = tk.Frame(body, bg=PANEL)
-        row.pack(fill="x")
-        for column, name in enumerate(COLOR_PRESETS):
-            button(row, name, lambda n=name: self.use_preset(n)).grid(
-                row=0, column=column, sticky="ew", padx=px(3))
-            row.columnconfigure(column, weight=1, uniform="preset")
+        body = card(page, "Color presets", "One click, then fine-tune below if you like. "
+                                           "Presets also set vibrance when it is available.")
+        grid = tk.Frame(body, bg=PANEL)
+        grid.pack(fill="x")
+        self.color_preset_buttons = {}
+        for index, name in enumerate(COLOR_PRESETS):
+            widget = button(grid, name, lambda n=name: self.use_preset(n))
+            widget.grid(row=index // 3, column=index % 3, sticky="ew", padx=px(3), pady=px(3))
+            self.color_preset_buttons[name] = widget
+        for column in range(3):
+            grid.columnconfigure(column, weight=1, uniform="color_preset")
 
         body = card(page, "Digital Vibrance",
                     "Boosts or mutes color intensity without changing brightness.")
@@ -1886,16 +2609,27 @@ class RayColorApp:
                             default=COLOR_DEFAULTS[key])
             slider.pack(fill="x", pady=px(4))
             self.color_sliders[key] = slider
-        button(body, "Apply current sliders", self.apply_colors).pack(fill="x", pady=(px(10), px(8)))
         self.startup_var = tk.BooleanVar(value=cfg["apply_on_start"])
         Switch(body, "Apply my saved colors when Ray Color starts", self.startup_var,
                self.set_apply_on_start, "Includes gamma, brightness, contrast, warmth and "
-                                        "vibrance.").pack(fill="x")
+                                        "vibrance.").pack(fill="x", pady=(px(8), 0))
         note(body, "HDR, Night light, f.lux or your GPU software can override these. Windows "
                    "may refuse extreme combinations. Brightness here adjusts the image, not the "
                    "monitor backlight.").pack(fill="x", pady=(px(10), 0))
         if self.recovered:
             self.status("Restored display colors left over from the previous session.", "ok")
+        self.refresh_color_presets()
+
+    def refresh_color_presets(self):
+        """Highlight the preset that matches the current sliders, if any."""
+        cfg = self.config["color"]
+        for name, widget in self.color_preset_buttons.items():
+            preset = COLOR_PRESETS[name]
+            match = all(abs(cfg[key] - preset[key]) < 0.005 for key in COLOR_DEFAULTS)
+            if match and self.vibrance.backend:
+                wanted = self.vibrance.baseline if preset["vibrance"] is None else preset["vibrance"]
+                match = cfg["vibrance"] == wanted
+            restyle(widget, selected=match)
 
     def _refresh_vibrance_ui(self):
         backend = self.vibrance.backend
@@ -1918,16 +2652,25 @@ class RayColorApp:
         if self.color_job is None:  # throttle while dragging
             self.color_job = self.root.after(30, self.apply_colors)
         self.schedule_save()
+        self.refresh_color_presets()
 
     def use_preset(self, name):
-        for key, value in COLOR_PRESETS[name].items():
-            self.config["color"][key] = value
-            self.color_sliders[key].set(value)
+        preset = COLOR_PRESETS[name]
+        for key in COLOR_DEFAULTS:
+            self.config["color"][key] = preset[key]
+            self.color_sliders[key].set(preset[key], animate=True)
+        if self.vibrance.backend:
+            target = self.vibrance.baseline if preset["vibrance"] is None else preset["vibrance"]
+            self.config["color"]["vibrance"] = target
+            self.vibrance_slider.set(target, animate=True)
+            self.apply_vibrance()
         self.schedule_save()
         if name == "Default":
             self.restore_colors()
         else:
             self.apply_colors()
+        self.status(f"Preset applied: {name}.", "ok")
+        self.refresh_color_presets()
 
     def apply_colors(self):
         if self.color_job:
@@ -1983,7 +2726,7 @@ class RayColorApp:
     def reset_colors(self):
         for key, value in COLOR_DEFAULTS.items():
             self.config["color"][key] = value
-            self.color_sliders[key].set(value)
+            self.color_sliders[key].set(value, animate=True)
         self.schedule_save()
         self.reset_vibrance(quiet=True)
         if self.colors_changed:
@@ -2000,6 +2743,7 @@ class RayColorApp:
         if self.vibrance_job is None:  # throttle while dragging
             self.vibrance_job = self.root.after(30, self.apply_vibrance)
         self.schedule_save()
+        self.refresh_color_presets()
 
     def apply_vibrance(self):
         if self.vibrance_job:
@@ -2008,8 +2752,10 @@ class RayColorApp:
         if self.vibrance.backend is None:
             return
         percent = self.config["color"]["vibrance"]
-        if percent == self.vibrance.baseline and not self.vibrance_changed:
-            return  # nothing to undo, nothing to apply
+        if percent == self.vibrance.baseline:
+            if self.vibrance_changed and self.restore_vibrance():  # exact original value
+                self.status(f"Digital vibrance back to {percent}%.", "ok")
+            return  # nothing (more) to apply
         # Recorded before the first change so a crash can be undone on next launch.
         if (self.vibrance.backend == VibranceControl.NVIDIA and not self.vibrance_changed
                 and not write_json(VIBRANCE_RECOVERY_PATH,
@@ -2043,7 +2789,7 @@ class RayColorApp:
         if self.vibrance_job:
             self.root.after_cancel(self.vibrance_job)
             self.vibrance_job = None
-        self.vibrance_slider.set(self.vibrance.baseline)
+        self.vibrance_slider.set(self.vibrance.baseline, animate=True)
         self.config["color"]["vibrance"] = self.vibrance.baseline
         self.schedule_save()
         if self.vibrance.backend is None:
@@ -2052,10 +2798,19 @@ class RayColorApp:
             return
         if self.restore_vibrance() and not quiet:
             self.status(f"Digital vibrance back to {self.vibrance.baseline}%.", "ok")
+        self.refresh_color_presets()
+
+    def reset_all(self):
+        """One-click panic button: colors, vibrance, resolution and scaling."""
+        self.reset_colors()
+        if self.resolution_changed or self.api.scaling.changed:
+            self.revert_resolution()
+        self.status("Everything is back to normal.", "ok")
 
     # ----- lifecycle
     def _poll_events(self):
-        actions = {1: self.toggle_crosshair, 2: self.reset_colors, 3: self.revert_resolution}
+        actions = {1: self.toggle_crosshair, 2: self.reset_colors, 3: self.revert_resolution,
+                   10: self.show_window, 11: self.quit_app}
         while True:
             try:
                 ident = self.events.get_nowait()
@@ -2077,30 +2832,65 @@ class RayColorApp:
         if self.resolution_changed and self.api.restore_mode():
             self.resolution_changed = False
         self.api.scaling.put_back()
+        self._sync_marker()
         self.api.stop_hotkeys()
 
-    def close(self):
+    def _sync_marker(self):
+        """Tell the helper process whether a display change is active (for forced kills)."""
+        if self.resolution_changed or self.api.scaling.changed:
+            write_json(DISPLAY_MARKER_PATH, {"mode": self.resolution_changed,
+                                             "scaling": self.api.scaling.original})
+        else:
+            try:
+                DISPLAY_MARKER_PATH.unlink()
+            except OSError:
+                pass
+
+    def hide_window(self):
+        """The X button: keep running (hotkeys and all settings stay active)."""
+        self.save()
+        if self.tray_ok:
+            self.root.withdraw()
+        else:
+            self.root.iconify()  # no tray available: stay on the taskbar instead
+        self.status("Running in the background. Use the tray icon to reopen or exit.")
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self._fade_in()
+
+    def quit_app(self):
+        """Really exit: undo every change and remove the tray icon."""
         try:
             self.save()
         finally:
             self.cleanup()
+            self.api.remove_tray()
             self.root.destroy()
+
+    close = quit_app
 
 
 def main():
     if sys.platform != "win32":
         print(f"{APP_NAME} runs on Windows only.")
         return 1
+    if len(sys.argv) == 3 and sys.argv[1] == "--watchdog" and sys.argv[2].isdigit():
+        return run_watchdog(int(sys.argv[2]))
     WinAPI.enable_dpi_awareness()  # must happen before the first window exists
     WinAPI.set_app_id(APP_ID)      # likewise, so the taskbar uses our own icon
     api = WinAPI()
     root = tk.Tk()
     if not api.single_instance():
         root.withdraw()
-        messagebox.showinfo(APP_NAME, "Ray Color is already running.")
+        messagebox.showinfo(APP_NAME, "Ray Color is already running. Look for its icon in the "
+                                      "taskbar or the hidden-icons tray, then choose Show.")
         root.destroy()
         return 0
     app = RayColorApp(root, api)
+    start_watchdog()
     try:
         root.mainloop()
     finally:
