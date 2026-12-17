@@ -261,7 +261,7 @@ class HomePage(Page):
         sub.configure(text=f"{cross['shape']} \u00b7 {cross['size']} px")
         _card, value, sub = self.tiles["Colors"]
         value.configure(text=app.current_preset() or "Custom")
-        sub.configure(text=f"gamma {color['gamma']:.2f} \u00b7 vibrance {color['vibrance']}%")
+        sub.configure(text=f"\u03b3 {color['gamma']:.2f} \u00b7 vib {color['vibrance']}%")
         _card, value, sub = self.tiles["Display"]
         current = app.api.current_mode()
         value.configure(text=f"{current[0]}\u00d7{current[1]}" if current else "Unknown")

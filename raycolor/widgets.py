@@ -5,7 +5,7 @@ import colorsys
 import tkinter as tk
 
 from .core import clamp, draw_crosshair, is_hex, scale_crosshair
-from .theme import (T, ease_back, ease_in_out, animate, draw_icon, font, gradient_h, mix,
+from .theme import (T, ease_back, ease_in_out, animate, draw_icon, font, gradient_h, gradient_v, mix,
                     mono, px, rrect, text_width)
 from . import theme
 
@@ -216,6 +216,9 @@ class Card(tk.Frame):
             texts.pack(side="left", fill="x", expand=True)
             self.title_label = label(texts, title, 12, T.TEXT, True)
             self.title_label.pack(fill="x")
+            pip = tk.Canvas(self, width=px(3), height=px(14), bg=self.surface, highlightthickness=0, bd=0)
+            gradient_v(pip, 0, 0, px(3), px(14), T.A1, T.A2, step=1)
+            pip.place(x=px(pad) - px(10), y=px(pad) + px(3))
             if subtitle:
                 self.subtitle_label = note(texts, subtitle, T.MUTED, 9)
                 self.subtitle_label.pack(fill="x", pady=(px(2), 0))

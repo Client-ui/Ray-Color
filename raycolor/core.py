@@ -26,7 +26,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 APP_NAME = "Ray Color"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 APP_ID = "RayColor.DesktopUtility"  # taskbar identity, so the icon is ours and not Python's
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if getattr(sys, "frozen", False):  # installed build: keep settings in the user's profile
@@ -126,7 +126,7 @@ DEFAULT_CONFIG = {
                   "outline_color": "#000000", "scale": 100, "auto_scale": False},
     "resolution": {"width": 1440, "height": 1080, "confirm": True, "notes": "", "refresh": 0},
     "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=True),
-    "ui": {"animations": True, "accent": "Prism", "close_to_tray": True,
+    "ui": {"animations": True, "accent": "Crimson", "close_to_tray": True,
            "start_minimized": False, "default_profile": "", "active_profile": "",
            "zoom": 100},
     "automation": {"break_enabled": False, "break_minutes": 20, "break_seconds": 20,

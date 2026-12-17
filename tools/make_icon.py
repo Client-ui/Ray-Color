@@ -20,11 +20,11 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "assets"
 
-# Palette (matches the default "Prism" accent of the app)
-TILE_TOP, TILE_BOTTOM = (139, 92, 246), (244, 114, 182)    # #8B5CF6 -> #F472B6
+# Palette (matches the default "Crimson" accent of the app)
+TILE_TOP, TILE_BOTTOM = (244, 63, 94), (251, 146, 60)    # #F43F5E -> #FB923C
 GLOW = (255, 255, 255)
 EDGE = (255, 255, 255)
-ORANGE_TOP, ORANGE_BOTTOM = (255, 255, 255), (234, 228, 255)  # white mark, faint lilac base
+ORANGE_TOP, ORANGE_BOTTOM = (255, 255, 255), (255, 232, 226)  # white mark, faint warm base
 
 ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 

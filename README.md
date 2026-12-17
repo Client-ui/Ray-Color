@@ -10,7 +10,11 @@ Python standard library only (`tkinter` + `ctypes`). No third-party packages at 
 | --- | --- | --- |
 | ![Crosshair](docs/crosshair.png) | ![Colors](docs/colors.png) | ![Profiles](docs/profiles.png) |
 
-## What's new in 2.1
+## What's new in 2.2
+
+- **Crimson is now the default theme**, with a matching crimson-to-orange app icon. Surfaces pick up a tint of the active accent, nav items get a gradient highlight, headers and cards have accent details.
+
+## Also in 2.1
 
 - **Crosshair scaling fix.** The overlay now uses per-monitor DPI awareness, forces its exact size back if Windows resizes it, and re-checks itself every second. New *Overlay scale %* slider, *Scale with resolution* (same look on 1080p and 4K) and *Match Windows scale* button, plus a live diagnostic line.
 - **Brightness hotkeys** moved to Ctrl+Alt+PageUp / PageDown, since Intel drivers use Ctrl+Alt+Up / Down to rotate the screen.

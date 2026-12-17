@@ -17,7 +17,8 @@ from .core import (APP_NAME, APP_VERSION, BUILTIN_PROFILES, COLOR_DEFAULTS, COLO
                    profile_from_config, read_json, resource_path, valid_profile_name,
                    valid_ramp, write_json)
 from .overlays import (BreakWindow, CommandPalette, Dialog, TestPattern, Toast, PATTERNS)
-from .theme import (T, animate, draw_icon, draw_logo, ease_back, font, init_fonts, init_scale,
+from .theme import (T, animate, draw_icon, draw_logo, ease_back, font, gradient_h, gradient_v,
+                    init_fonts, init_scale,
                     mix, px, rrect, set_accent, set_animations)
 from .widgets import Badge, Button, Card, Toggle, kbd, label, Tooltip
 from .pages import PAGE_ORDER, make_page
@@ -68,11 +69,14 @@ class NavItem(tk.Canvas):
         a, hot = self.active, self.hot
         if a > 0.01 or hot > 0.01:
             fill = mix(mix(T.SIDEBAR, T.SURFACE, hot), T.ACCENT_SOFT, a)
-            rrect(self, px(2), 1, w - px(2), h - 1, px(10), fill=fill,
-                  outline=mix(fill, T.ACCENT_LINE, a * 0.6) if a > 0.05 else "")
+            if a > 0.3:
+                gradient_h(self, px(2), 1, w - px(2), h - 1, mix(T.SIDEBAR, T.A1, 0.26 * a),
+                           mix(T.SIDEBAR, T.A2, 0.06 * a), r=px(10), step=3)
+            else:
+                rrect(self, px(2), 1, w - px(2), h - 1, px(10), fill=fill, outline="")
         if a > 0.05:
-            bar = px(18) * a
-            rrect(self, px(2), h / 2 - bar / 2, px(5), h / 2 + bar / 2, px(1.5), fill=T.A1,
+            bar = px(22) * a
+            rrect(self, px(2), h / 2 - bar / 2, px(5.5), h / 2 + bar / 2, px(1.7), fill=T.A2,
                   outline="")
         if self.focused:
             rrect(self, px(2), 1, w - px(2), h - 1, px(10), fill="", outline=T.A1, width=2)
@@ -224,7 +228,14 @@ class RayColorApp:
         side = tk.Frame(shell, bg=T.SIDEBAR, width=px(236))
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
-        tk.Frame(shell, bg=T.HAIR, width=1).pack(side="left", fill="y")
+        glow = tk.Canvas(side, bg=T.SIDEBAR, height=px(4), highlightthickness=0, bd=0)
+        glow.pack(fill="x")
+        glow.bind("<Configure>", lambda e, c=glow: (
+            c.delete("all"), gradient_h(c, 0, 0, e.width, px(4), T.A1, T.A2, step=4)))
+        divider_line = tk.Canvas(shell, bg=T.SIDEBAR, width=2, highlightthickness=0, bd=0)
+        divider_line.pack(side="left", fill="y")
+        divider_line.bind("<Configure>", lambda e, c=divider_line: (
+            c.delete("all"), gradient_v(c, 0, 0, 2, e.height, T.A1, T.HAIR, step=6)))
         brand = tk.Frame(side, bg=T.SIDEBAR)
         brand.pack(fill="x", padx=px(18), pady=(px(22), px(18)))
         logo = tk.Canvas(brand, width=px(40), height=px(40), bg=T.SIDEBAR, highlightthickness=0)
@@ -275,8 +286,11 @@ class RayColorApp:
         top.pack(fill="x", padx=px(30), pady=(px(22), px(8)))
         titles = tk.Frame(top, bg=T.BG)
         titles.pack(side="left")
-        self.title_label = label(titles, "", 20, T.TEXT, True)
+        self.title_label = label(titles, "", 24, T.TEXT, True)
         self.title_label.pack(fill="x")
+        bar = tk.Canvas(titles, bg=T.BG, height=px(4), width=px(46), highlightthickness=0, bd=0)
+        bar.pack(anchor="w", pady=(px(2), px(4)))
+        gradient_h(bar, 0, 0, px(46), px(4), T.A1, T.A2, r=px(2), step=2)
         self.subtitle_label = label(titles, "", 10, T.MUTED)
         self.subtitle_label.pack(fill="x")
         quit_button = Button(top, "", self.quit_app, kind="ghost", icon="power", small=True,

@@ -15,9 +15,9 @@ class _Theme:
 
 T = _Theme()
 BASE = {
-    "BG": "#0A0A12", "SIDEBAR": "#0D0D17", "SURFACE": "#14141F", "SURFACE2": "#1B1B2A",
-    "RAISED": "#252538", "BORDER": "#2D2D45", "HAIR": "#1F1F31",
-    "TEXT": "#F6F6FC", "MUTED": "#A3A3BF", "DIM": "#70708C",
+    "BG": "#09090C", "SIDEBAR": "#0C0C10", "SURFACE": "#131318", "SURFACE2": "#1A1A21",
+    "RAISED": "#25252E", "BORDER": "#2E2E3A", "HAIR": "#1E1E26",
+    "TEXT": "#F7F7FA", "MUTED": "#A6A6B8", "DIM": "#74748A",
     "OK": "#34D399", "WARN": "#FBBF24", "ERROR": "#FB7185",
 }
 for _k, _v in BASE.items():
@@ -32,6 +32,8 @@ ACCENTS = {
     "Crimson": ("#F43F5E", "#FB923C", "#FFFFFF"),
 }
 assert tuple(ACCENTS) == ACCENT_NAMES
+TINT = {"BG": 0.025, "SIDEBAR": 0.035, "SURFACE": 0.045, "SURFACE2": 0.06, "RAISED": 0.08,
+        "BORDER": 0.10, "HAIR": 0.06}
 
 
 def mix(first, second, t):
@@ -43,7 +45,10 @@ def mix(first, second, t):
 
 
 def set_accent(name):
-    start, end, on = ACCENTS.get(name, ACCENTS["Prism"])
+    start, end, on = ACCENTS.get(name, ACCENTS["Crimson"])
+    # surfaces pick up a little of the accent so every theme feels like its own app
+    for key, amount in TINT.items():
+        setattr(T, key, mix(BASE[key], start, amount))
     T.NAME, T.A1, T.A2, T.ON = name, start, end, on
     T.ACCENT = mix(start, end, 0.35)          # a solid stand-in for the gradient
     T.ACCENT_HI = mix(T.ACCENT, "#FFFFFF", 0.25)
@@ -51,7 +56,7 @@ def set_accent(name):
     T.ACCENT_LINE = mix(T.SURFACE, start, 0.55)
 
 
-set_accent("Prism")
+set_accent("Crimson")
 
 FAMILY = "Segoe UI"
 FAMILY_SEMI = "Segoe UI Semibold"
