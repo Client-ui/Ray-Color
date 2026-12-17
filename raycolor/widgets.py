@@ -4,7 +4,7 @@ one look, with rounded shapes, gradients and eased hover and press animations.""
 import colorsys
 import tkinter as tk
 
-from .core import clamp, draw_crosshair, is_hex
+from .core import clamp, draw_crosshair, is_hex, scale_crosshair
 from .theme import (T, ease_back, ease_in_out, animate, draw_icon, font, gradient_h, mix,
                     mono, px, rrect, text_width)
 from . import theme
@@ -37,11 +37,7 @@ def kbd(parent, text):
 
 def scaled_crosshair(cfg, factor):
     """A copy of cfg with every pixel measure multiplied (used by previews and tiles)."""
-    out = dict(cfg)
-    for key in ("size", "gap", "dot", "outline_width"):
-        out[key] = max(1 if key != "gap" else 0, int(round(cfg[key] * factor)))
-    out["thickness"] = max(1, int(round(cfg["thickness"] * factor)))
-    return out
+    return scale_crosshair(cfg, factor)
 
 
 def crosshair_extent(cfg):
@@ -200,7 +196,8 @@ class Card(tk.Frame):
     """Rounded surface. Add content to .body; put header widgets (badges, toggles) in .actions."""
 
     def __init__(self, parent, title=None, subtitle=None, pad=18, radius=14, surface=None,
-                 clickable=None):
+                 clickable=None, accent=False):
+        self.accent = accent
         self.parent_bg = parent["bg"]
         super().__init__(parent, bg=self.parent_bg)
         self.pad, self.radius = px(pad), px(radius)
@@ -271,6 +268,8 @@ class Card(tk.Frame):
             return
         rrect(c, 0.5, 0.5, w - 0.5, h - 0.5, self.radius, fill=self.surface, outline=self.border,
               width=1, tags="bg")
+        if self.accent:  # a thin gradient line along the top edge
+            gradient_h(c, self.radius, 1, w - self.radius, 4, T.A1, T.A2, step=3, tags="bg")
         c.tag_lower("bg")
 
 

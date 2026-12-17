@@ -26,7 +26,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 APP_NAME = "Ray Color"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 APP_ID = "RayColor.DesktopUtility"  # taskbar identity, so the icon is ours and not Python's
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if getattr(sys, "frozen", False):  # installed build: keep settings in the user's profile
@@ -94,6 +94,7 @@ CROSS_RANGES = {
     "thickness": ("Line thickness (px)", 1, 10, 1),
     "gap": ("Center gap (px)", 0, 30, 1),
     "opacity": ("Opacity %", 10, 100, 1),
+    "scale": ("Overlay scale %", 25, 400, 1),
 }
 CROSS_ADVANCED = {
     "dot": ("Center dot size (px)", 1, 20, 1),
@@ -122,17 +123,19 @@ DEFAULT_CONFIG = {
     "crosshair": {"shape": "Cross", "size": 8, "thickness": 2, "gap": 4,
                   "opacity": 100, "outline": True, "color": DEFAULT_COLOR, "enabled": False,
                   "dot": 2, "outline_width": 1, "offset_x": 0, "offset_y": 0, "monitor": 0,
-                  "outline_color": "#000000"},
+                  "outline_color": "#000000", "scale": 100, "auto_scale": False},
     "resolution": {"width": 1440, "height": 1080, "confirm": True, "notes": "", "refresh": 0},
     "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=True),
     "ui": {"animations": True, "accent": "Prism", "close_to_tray": True,
-           "start_minimized": False, "default_profile": "", "active_profile": ""},
+           "start_minimized": False, "default_profile": "", "active_profile": "",
+           "zoom": 100},
     "automation": {"break_enabled": False, "break_minutes": 20, "break_seconds": 20,
                    "night_enabled": False, "night_start": "22:00", "night_end": "07:00",
                    "night_preset": "Night"},
 }
 PROFILE_CROSS_KEYS = ("shape", "size", "thickness", "gap", "opacity", "outline", "color", "dot",
-                      "outline_width", "offset_x", "offset_y", "outline_color")
+                      "outline_width", "offset_x", "offset_y", "outline_color", "scale",
+                      "auto_scale")
 PROFILE_COLOR_KEYS = tuple(COLOR_DEFAULTS) + ("vibrance",)
 MAX_PROFILES, MAX_RECENT, MAX_FAVORITES = 24, 10, 8
 
@@ -145,6 +148,27 @@ def clamp(value, low, high):
 
 def is_hex(color):
     return isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color) is not None
+
+
+def scale_crosshair(cfg, factor):
+    """A copy of cfg with every pixel measure multiplied by factor (min. 1 px lines)."""
+    out = dict(cfg)
+    for key in ("size", "gap", "dot", "outline_width", "offset_x", "offset_y"):
+        out[key] = int(round(cfg[key] * factor))
+    out["size"] = max(1, out["size"])
+    out["dot"] = max(1, out["dot"])
+    out["outline_width"] = max(1, out["outline_width"])
+    out["thickness"] = max(1, int(round(cfg["thickness"] * factor)))
+    return out
+
+
+def effective_scale(cfg, monitor_height):
+    """Total multiplier for the real overlay: the user's percentage, times the monitor height
+    relative to 1080p when 'auto scale' is on, so a crosshair looks the same on 1080p and 4K."""
+    factor = cfg.get("scale", 100) / 100.0
+    if cfg.get("auto_scale"):
+        factor *= max(monitor_height, 480) / 1080.0
+    return clamp(factor, 0.25, 8.0)
 
 
 def parse_clock(text, default=0):
@@ -214,6 +238,7 @@ def merge_config(data):
         result["resolution"][key] = int(clamp(result["resolution"][key], 320, 16384))
     result["resolution"]["refresh"] = int(clamp(result["resolution"]["refresh"], 0, 1000))
     ui = result["ui"]
+    ui["zoom"] = int(clamp(ui["zoom"], 80, 150))
     if ui["accent"] not in ACCENT_NAMES:
         ui["accent"] = ACCENT_NAMES[0]
     saved_ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
@@ -899,6 +924,7 @@ class WinAPI:
         declare(user.SetWindowLongW, wintypes.LONG, W, I, wintypes.LONG)
         declare(user.SetLayeredWindowAttributes, B, W, D, wintypes.BYTE, D)
         declare(user.SetWindowPos, B, W, W, I, I, I, I, U)
+        declare(user.GetWindowRect, B, W, ctypes.POINTER(wintypes.RECT))
         declare(user.GetForegroundWindow, W)
         declare(user.SetForegroundWindow, B, W)
         declare(user.RegisterHotKey, B, W, I, U, U)
@@ -921,6 +947,14 @@ class WinAPI:
     @staticmethod
     def enable_dpi_awareness():
         """Use real pixels so the overlay is exactly centered on scaled displays."""
+        try:  # Windows 10 1703+: per-monitor v2, the most predictable for overlay windows
+            user = ctypes.WinDLL("user32")
+            user.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            user.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+            if user.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return
+        except (OSError, AttributeError):
+            pass
         try:
             ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
         except (OSError, AttributeError):
@@ -1054,7 +1088,9 @@ class WinAPI:
 
     # Overlay window
     def make_overlay(self, child_id, x, y, size, key_color, opacity):
-        """Make our own Tk overlay click-through, color-keyed and topmost."""
+        """Make our own Tk overlay click-through, color-keyed and topmost, at exactly
+        (x, y, size, size) in real pixels. If Windows resized it (a DPI change when it was
+        moved to a monitor with a different scale), it is put back."""
         hwnd = self.user.GetAncestor(child_id, 2)  # GA_ROOT
         style = self.user.GetWindowLongW(hwnd, self.GWL_EXSTYLE)
         if style & self.CLICK_THROUGH != self.CLICK_THROUGH:
@@ -1063,9 +1099,42 @@ class WinAPI:
         colorref = r | (g << 8) | (b << 16)
         alpha = int(round(255 * opacity / 100))
         layered = self.user.SetLayeredWindowAttributes(hwnd, colorref, alpha, 0x1 | 0x2)
-        # HWND_TOPMOST, SWP_NOACTIVATE
-        placed = self.user.SetWindowPos(hwnd, wintypes.HWND(-1), x, y, size, size, 0x0010)
+        rect = wintypes.RECT()
+        placed = True
+        for _attempt in range(3):
+            # HWND_TOPMOST, SWP_NOACTIVATE
+            placed = bool(self.user.SetWindowPos(hwnd, wintypes.HWND(-1), x, y, size, size, 0x0010))
+            if self.user.GetWindowRect(hwnd, ctypes.byref(rect)) and (
+                    (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+                    == (x, y, size, size)):
+                break
         return bool(layered and placed)
+
+    def overlay_matches(self, child_id, x, y, size):
+        """True when the overlay window is already exactly where it should be."""
+        hwnd = self.user.GetAncestor(child_id, 2)
+        rect = wintypes.RECT()
+        return bool(self.user.GetWindowRect(hwnd, ctypes.byref(rect))) and (
+            (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top) == (x, y, size, size))
+
+    def keep_on_top(self, child_id):
+        """Re-assert topmost without moving or resizing (cheap, flicker-free)."""
+        hwnd = self.user.GetAncestor(child_id, 2)
+        # HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        self.user.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+
+    def dpi_percent(self):
+        """Windows display scaling of the primary monitor, like 100, 125, 150."""
+        dc = self.user.GetDC(None)
+        if not dc:
+            return 100
+        try:
+            declare(self.gdi.GetDeviceCaps, ctypes.c_int, wintypes.HDC, ctypes.c_int)
+            return int(round(self.gdi.GetDeviceCaps(dc, 88) * 100 / 96.0))  # LOGPIXELSX
+        except (OSError, AttributeError):
+            return 100
+        finally:
+            self.user.ReleaseDC(None, dc)
 
     def monitors(self):
         """[(x, y, width, height, is_primary)] with the primary monitor first."""

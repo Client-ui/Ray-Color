@@ -12,7 +12,7 @@ from . import core, theme
 from .core import (APP_NAME, APP_VERSION, BUILTIN_PROFILES, COLOR_DEFAULTS, COLOR_PRESETS,
                    CONFIG_PATH, CROSS_PRESETS, DISPLAY_MARKER_PATH, RECOVERY_PATH, SHAPES,
                    VIBRANCE_RECOVERY_PATH, ScalingControl, VibranceControl, build_ramp,
-                   clamp, clean_profile, clock_text, decode_profile, encode_profile, in_window,
+                   clamp, clean_profile, effective_scale, scale_crosshair, clock_text, decode_profile, encode_profile, in_window,
                    linear_ramp, merge_config, parse_clock, percent_from_level,
                    profile_from_config, read_json, resource_path, valid_profile_name,
                    valid_ramp, write_json)
@@ -88,17 +88,17 @@ class NavItem(tk.Canvas):
 class RayColorApp:
     HOTKEYS = {1: (ord("X"), "Ctrl+Alt+X"), 2: (ord("R"), "Ctrl+Alt+R"),
                3: (ord("N"), "Ctrl+Alt+N"), 4: (ord("P"), "Ctrl+Alt+P"),
-               5: (0x26, "Ctrl+Alt+Up"), 6: (0x28, "Ctrl+Alt+Down"), 7: (ord("H"), "Ctrl+Alt+H")}
+               5: (0x21, "Ctrl+Alt+PgUp"), 6: (0x22, "Ctrl+Alt+PgDn"), 7: (ord("H"), "Ctrl+Alt+H")}
     HOTKEY_HELP = (
         ("Ctrl+Alt+X", "Toggle the crosshair"), ("Ctrl+Alt+R", "Reset display colors"),
         ("Ctrl+Alt+N", "Back to native resolution"), ("Ctrl+Alt+P", "Next profile"),
-        ("Ctrl+Alt+Up / Down", "Brightness up / down"), ("Ctrl+Alt+H", "Show or hide this window"),
+        ("Ctrl+Alt+PgUp / PgDn", "Brightness up / down"), ("Ctrl+Alt+H", "Show or hide this window"),
         ("Ctrl+K", "Search commands (in this window)"), ("F8", "Toggle the crosshair (in this window)"))
 
     def __init__(self, root, api, start_hidden=False):
         self.root, self.api = root, api
         self.config = merge_config(read_json(CONFIG_PATH))
-        init_scale(root)
+        init_scale(root, self.config["ui"]["zoom"])
         init_fonts(root)
         set_accent(self.config["ui"]["accent"])
         self.overlay = self.overlay_canvas = None
@@ -241,7 +241,11 @@ class RayColorApp:
         icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors",
                  "Display": "display", "Profiles": "profiles", "Tools": "tools",
                  "Settings": "settings"}
+        sections = {"Crosshair": "CUSTOMIZE", "Tools": "SYSTEM"}
         for number, name in enumerate(PAGE_ORDER, 1):
+            if name in sections:
+                label(nav_box, sections[name], 8, T.DIM, True).pack(
+                    fill="x", padx=px(10), pady=(px(14), px(4)))
             item = NavItem(nav_box, name, icons[name], lambda n=name: self.go(n), f"Ctrl+{number}")
             item.pack(fill="x", pady=1)
             self.nav[name] = item
@@ -403,6 +407,12 @@ class RayColorApp:
         self.schedule_save()
         self.rebuild("Settings")
 
+    def set_zoom(self, percent):
+        self.config["ui"]["zoom"] = percent
+        theme.set_zoom(percent)
+        self.schedule_save()
+        self.rebuild("Settings")
+
     def schedule_save(self):
         if self.save_job:
             self.root.after_cancel(self.save_job)
@@ -538,20 +548,45 @@ class RayColorApp:
             self.overlay_canvas.pack(fill="both", expand=True)
             self.overlay.update_idletasks()
 
-    def overlay_geometry(self):
-        cfg = self.config["crosshair"]
-        size = 2 * (cfg["size"] + cfg["gap"] + cfg["thickness"] + cfg["outline_width"] + 4)
+    def overlay_monitor(self):
         monitors = self.api.monitors()
-        left, top, width, height = monitors[min(cfg["monitor"], len(monitors) - 1)][:4]
+        index = min(self.config["crosshair"]["monitor"], len(monitors) - 1)
+        return index, monitors[index]
+
+    def crosshair_factor(self):
+        """The total multiplier applied to the real overlay (scale slider x auto scale)."""
+        return effective_scale(self.config["crosshair"], self.overlay_monitor()[1][3])
+
+    def effective_crosshair(self):
+        return scale_crosshair(self.config["crosshair"], self.crosshair_factor())
+
+    def overlay_geometry(self):
+        cfg = self.effective_crosshair()
+        size = 2 * (cfg["size"] + cfg["gap"] + cfg["thickness"] + cfg["outline_width"] + 4)
+        left, top, width, height = self.overlay_monitor()[1][:4]
         return (size, left + width // 2 - size // 2 + cfg["offset_x"],
                 top + height // 2 - size // 2 + cfg["offset_y"])
+
+    def overlay_info(self):
+        size, x, y = self.overlay_geometry()
+        index, mon = self.overlay_monitor()
+        return (f"Overlay window {size}\u00d7{size} px at ({x}, {y})  \u00b7  monitor {index + 1}, "
+                f"{mon[2]}\u00d7{mon[3]}  \u00b7  Windows scale {self.api.dpi_percent()}%  \u00b7  "
+                f"crosshair \u00d7{self.crosshair_factor():.2f}")
+
+    def match_display_scale(self):
+        percent = int(clamp(self.api.dpi_percent(), 25, 400))
+        self.set_cross("scale", percent)
+        self.emit("crosshair", animate=True)
+        self.status(f"Crosshair scale set to {percent}% to match Windows display scaling.", "ok")
 
     def draw_overlay(self):
         if self.overlay is None:
             return
         size, x, y = self.overlay_geometry()
+        self._last_geometry = (size, x, y, self.config["crosshair"]["scale"])
         self.overlay_canvas.delete("all")
-        core.draw_crosshair(self.overlay_canvas, size // 2, self.config["crosshair"])
+        core.draw_crosshair(self.overlay_canvas, size // 2, self.effective_crosshair())
         self.overlay.geometry(f"{size}x{size}+{x}+{y}")
         self._style_overlay()
 
@@ -561,8 +596,17 @@ class RayColorApp:
                                      self.config["crosshair"]["opacity"])
 
     def _keep_overlay(self):
+        """Once a second: follow monitor changes, undo any resize Windows did to the overlay
+        (mixed-DPI setups) and keep it on top. Cheap when nothing changed."""
         if self.crosshair_on and self.overlay is not None:
-            self._style_overlay()
+            size, x, y = self.overlay_geometry()
+            wid = self.overlay_canvas.winfo_id()
+            if (size, x, y, self.config["crosshair"]["scale"]) != getattr(self, "_last_geometry", None):
+                self.draw_overlay()
+            elif not self.api.overlay_matches(wid, x, y, size):
+                self._style_overlay()
+            else:
+                self.api.keep_on_top(wid)
         self.root.after(1000, self._keep_overlay)
 
     def locate_crosshair(self):

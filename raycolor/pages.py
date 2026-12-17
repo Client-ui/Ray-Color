@@ -1,6 +1,7 @@
 """The seven pages of the Ray Color window."""
 
 import os
+import random
 import sys
 import time
 import tkinter as tk
@@ -115,12 +116,28 @@ class Page:
 
 # ================================================================ Home
 
+TIPS = (
+    "Press Ctrl+K anywhere in the app to search every command.",
+    "Crosshair too small on a 4K screen? Turn on Scale with resolution in the Crosshair page.",
+    "Ctrl+Alt+X toggles the crosshair from inside any windowed or borderless game.",
+    "Share codes start with RAY1-. Paste a friend's into Profiles to import their setup.",
+    "Brightness hotkeys are Ctrl+Alt+PageUp and PageDown, so they never fight Intel's rotate keys.",
+    "Night schedule on the Colors page warms your screen automatically in the evening.",
+    "Double-click any slider to reset it to its default.",
+    "The 20-20-20 reminder gives your eyes a break every 20 minutes.",
+)
+
+
 class HomePage(Page):
+
+    def _next_tip(self):
+        self.tip_text.config(text=random.choice(TIPS))
+
     title, subtitle = "Home", "Your display, tuned the way you like it."
 
     def build(self):
         app = self.app
-        hero = self.card(col=-1, pad=24, radius=18)
+        hero = self.card(col=-1, pad=24, radius=18, accent=True)
         row = tk.Frame(hero.body, bg=T.SURFACE)
         row.pack(fill="x")
         art = tk.Canvas(row, width=px(120), height=px(120), bg=T.SURFACE, highlightthickness=0)
@@ -185,6 +202,12 @@ class HomePage(Page):
             line.pack(fill="x", pady=px(3))
             kbd(line, combo).pack(side="left")
             label(line, text, 10, T.MUTED).pack(side="left", padx=px(12))
+
+        tip = self.card("Did you know?", col=1)
+        self.tip_text = note(tip.body, random.choice(TIPS), T.MUTED, 10)
+        self.tip_text.pack(fill="x")
+        Button(tip.body, "Another tip", self._next_tip, kind="ghost", small=True, icon="bolt").pack(
+            anchor="w", pady=(px(8), 0))
 
         self.activity = self.card("Activity", col=1)
         self.log_box = tk.Frame(self.activity.body, bg=T.SURFACE)
@@ -278,7 +301,7 @@ class HomePage(Page):
 
 # ================================================================ Crosshair
 
-SCENES = ("Dark", "Gray", "Bright", "Scene")
+SCENES = ("Dark", "Gray", "Bright", "Scene", "Day", "Foliage")
 
 
 class SwatchRow(tk.Canvas):
@@ -349,6 +372,29 @@ def paint_scene(c, w, h, name):
             c.create_oval(cx - body * 0.16, base - body * 1.3, cx + body * 0.16, base - body * 0.98,
                           fill="#0B0B12", outline="", tags=tag)
         return
+    if name in ("Day", "Foliage"):
+        horizon = h * 0.5
+        if name == "Day":
+            gradient_v(c, 0, 0, w, horizon, "#5AA6F0", "#CFE8FF", step=4, tags=tag)
+            c.create_rectangle(0, horizon, w, h, fill="#8A8F98", width=0, tags=tag)
+            for k in range(1, 6):
+                y = horizon + (h - horizon) * (k / 5) ** 2
+                c.create_line(0, y, w, y, fill="#9BA0A9", tags=tag)
+            c.create_oval(w * 0.8, h * 0.08, w * 0.8 + h * 0.14, h * 0.08 + h * 0.14,
+                          fill="#FFF4C2", outline="", tags=tag)
+            for x in (0.18, 0.52, 0.7):
+                bw, bh = w * 0.09, h * 0.3
+                c.create_rectangle(w * x, horizon - bh, w * x + bw, horizon, fill="#6C7686", width=0, tags=tag)
+        else:
+            gradient_v(c, 0, 0, w, horizon, "#2E4A3A", "#A9C79A", step=4, tags=tag)
+            c.create_rectangle(0, horizon, w, h, fill="#2B4A2B", width=0, tags=tag)
+            for i, x in enumerate((0.08, 0.22, 0.4, 0.58, 0.74, 0.9)):
+                tx, th = w * x, h * (0.34 + 0.06 * (i % 3))
+                c.create_rectangle(tx - px(3), horizon - th * 0.3, tx + px(3), horizon + px(8),
+                                   fill="#3B2A1C", width=0, tags=tag)
+                c.create_oval(tx - th * 0.28, horizon - th, tx + th * 0.28, horizon - th * 0.2,
+                              fill="#1F6B34" if i % 2 else "#3C8F3F", outline="", tags=tag)
+        return
     bg, grid, axis = {"Dark": ("#0B0B14", "#15152A", "#202040"),
                       "Gray": ("#6E6E78", "#7A7A85", "#8E8E9A"),
                       "Bright": ("#EDEDF4", "#DFDFEA", "#CBCBDA")}[name]
@@ -377,7 +423,7 @@ class CrosshairPage(Page):
         self.canvas.pack(fill="x")
         self.canvas.bind("<Configure>", lambda _e: self.paint(full=True))
         controls = row_frame(preview.body, pady=(px(12), 0))
-        Segmented(controls, SCENES, self.scene, self._set_scene).pack(side="left")
+        Select(controls, SCENES, self.scene, self._set_scene, width=130, height=34).pack(side="left")
         Segmented(controls, ("1\u00d7", "2\u00d7", "4\u00d7"), "1\u00d7", self._set_zoom).pack(side="right")
         more = row_frame(preview.body, pady=(px(10), 0))
         Button(more, "Locate", app.locate_crosshair, kind="ghost", small=True, icon="search").pack(side="left")
@@ -420,6 +466,20 @@ class CrosshairPage(Page):
                             lambda v, k=key: app.set_cross(k, v), default=DEFAULT_CONFIG["crosshair"][key])
             slider.pack(fill="x", pady=px(4))
             self.sliders[key] = slider
+
+        scaling = self.card("Scaling", "Same crosshair on every monitor, even at 4K or high Windows scaling.", col=1)
+        self.auto_var = tk.BooleanVar(value=cfg.get("auto_scale", False))
+        Toggle(scaling.body, "Scale with resolution", self.auto_var,
+               lambda: app.set_cross("auto_scale", self.auto_var.get()),
+               "Looks the same on 1080p, 1440p and 4K screens.").pack(fill="x")
+        row_s = row_frame(scaling.body, pady=(px(10), 0))
+        self.match_button = Button(row_s, "Match Windows scale", app.match_display_scale,
+                                   kind="secondary", small=True, icon="display")
+        self.match_button.pack(side="left")
+        Button(row_s, "Reset to 100%", lambda: app.set_cross("scale", 100) or app.emit("crosshair", animate=True),
+               kind="ghost", small=True, icon="reset").pack(side="left", padx=px(6))
+        self.info = note(scaling.body, app.overlay_info(), T.DIM)
+        self.info.pack(fill="x", pady=(px(10), 0))
 
         color = self.card("Color", col=1)
         self.picker = ColorPicker(color.body, cfg["color"], self._picked)
@@ -524,8 +584,9 @@ class CrosshairPage(Page):
         w, h = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
         if full:
             paint_scene(c, w, h, self.scene)
-        cfg = scaled_crosshair(self.app.config["crosshair"], self.zoom)
-        sample = {"Dark": "#0B0B14", "Gray": "#6E6E78", "Bright": "#EDEDF4", "Scene": "#3A3050"}[self.scene]
+        cfg = scaled_crosshair(self.app.config["crosshair"], self.zoom * self.app.crosshair_factor())
+        sample = {"Dark": "#0B0B14", "Gray": "#6E6E78", "Bright": "#EDEDF4", "Scene": "#3A3050",
+                  "Day": "#8A8F98", "Foliage": "#2B4A2B"}[self.scene]
         shown = dict(cfg, color=mix(sample, cfg["color"], cfg["opacity"] / 100),
                      outline_color=mix(sample, cfg["outline_color"], cfg["opacity"] / 100))
         draw_tagged(c, "xh", lambda: draw_crosshair(c, int(w / 2), shown, int(h / 2)))
@@ -536,6 +597,9 @@ class CrosshairPage(Page):
         for key, slider in self.sliders.items():
             if source != key:
                 slider.set(cfg[key], animate)
+        self.auto_var.set(cfg.get("auto_scale", False))
+        self.info.config(text=app.overlay_info())
+        self.paint()
         self.outline_var.set(cfg["outline"])
         self.outline_choice.set(self._outline_name())
         if source != "color":
@@ -1177,6 +1241,10 @@ class SettingsPage(Page):
             tile.set_selected(name == ui["accent"])
             tiles.append(tile)
         grid_of(grid, tiles, 5)
+        label(look.body, "Interface size", 9, T.DIM, True).pack(fill="x", pady=(px(16), px(4)))
+        zooms = ("90%", "100%", "115%", "130%")
+        current = min(zooms, key=lambda z: abs(int(z[:-1]) - ui.get("zoom", 100)))
+        Segmented(look.body, zooms, current, lambda t: app.set_zoom(int(t[:-1]))).pack(anchor="w")
         self.anim_var = tk.BooleanVar(value=ui["animations"])
         Toggle(look.body, "Animations", self.anim_var, lambda: app.set_animations(self.anim_var.get()),
                "Turns off automatically when Windows animation effects are disabled.").pack(fill="x", pady=(px(16), 0))

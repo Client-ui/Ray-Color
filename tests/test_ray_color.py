@@ -471,5 +471,25 @@ class ModeListTests(unittest.TestCase):
         self.assertEqual(api.list_modes(), [(1920, 1080, 144), (1920, 1080, 60), (1280, 720, 60)])
 
 
+class ScaleTests(unittest.TestCase):
+    def test_scale_doubles_size(self):
+        cfg = dict(rc.DEFAULT_CONFIG["crosshair"])
+        big = rc.scale_crosshair(cfg, 2)
+        self.assertEqual(big["size"], cfg["size"] * 2)
+        self.assertEqual(cfg["size"], rc.DEFAULT_CONFIG["crosshair"]["size"])
+
+    def test_effective_scale(self):
+        cfg = dict(rc.DEFAULT_CONFIG["crosshair"], scale=100, auto_scale=False)
+        self.assertEqual(rc.effective_scale(cfg, 2160), 1.0)
+        cfg["auto_scale"] = True
+        self.assertAlmostEqual(rc.effective_scale(cfg, 2160), 2.0)
+        cfg["scale"] = 100000
+        self.assertLessEqual(rc.effective_scale(cfg, 2160), 8)
+
+    def test_zoom_clamped(self):
+        cfg = rc.merge_config({"ui": {"zoom": 9999}})
+        self.assertLessEqual(cfg["ui"]["zoom"], 150)
+
+
 if __name__ == "__main__":
     unittest.main()

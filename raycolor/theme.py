@@ -85,12 +85,23 @@ def mono(size=10):
 
 
 _SCALE = 1.0
+_BASE = 1.0
+_ZOOM = 1.0
 
 
-def init_scale(root):
-    """Remember the display scale so every size follows Windows DPI scaling."""
-    global _SCALE
-    _SCALE = max(1.0, root.winfo_fpixels("1i") / 96.0)
+def init_scale(root, zoom=100):
+    """Remember the display scale so every size follows Windows DPI scaling, times the
+    user's own interface-size preference."""
+    global _SCALE, _BASE, _ZOOM
+    _BASE = max(1.0, root.winfo_fpixels("1i") / 96.0)
+    _ZOOM = zoom / 100.0
+    _SCALE = _BASE * _ZOOM
+
+
+def set_zoom(percent):
+    global _SCALE, _ZOOM
+    _ZOOM = percent / 100.0
+    _SCALE = _BASE * _ZOOM
 
 
 def px(value):

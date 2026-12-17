@@ -10,6 +10,21 @@ Python standard library only (`tkinter` + `ctypes`). No third-party packages at 
 | --- | --- | --- |
 | ![Crosshair](docs/crosshair.png) | ![Colors](docs/colors.png) | ![Profiles](docs/profiles.png) |
 
+## What's new in 2.1
+
+- **Crosshair scaling fix.** The overlay now uses per-monitor DPI awareness, forces its exact size back if Windows resizes it, and re-checks itself every second. New *Overlay scale %* slider, *Scale with resolution* (same look on 1080p and 4K) and *Match Windows scale* button, plus a live diagnostic line.
+- **Brightness hotkeys** moved to Ctrl+Alt+PageUp / PageDown, since Intel drivers use Ctrl+Alt+Up / Down to rotate the screen.
+- New preview scenes (Day, Foliage), interface size setting, accent line on the hero card, tips card.
+
+## Gallery
+
+| | | |
+|---|---|---|
+| ![Display](docs/display.png) | ![Tools](docs/tools.png) | ![Settings](docs/settings.png) |
+| ![Day](docs/crosshair-day.png) | ![Foliage](docs/crosshair-foliage.png) | ![Palette](docs/palette.png) |
+| ![Solar](docs/accent-solar.png) | ![Ocean](docs/accent-ocean.png) | ![Mint](docs/accent-mint.png) |
+| ![Crimson](docs/accent-crimson.png) | ![Narrow](docs/narrow.png) | ![Large](docs/settings-large.png) |
+
 ## Safety notice
 
 Ray Color runs entirely outside of games. It does **not** read or write game memory, inject DLLs, hook DirectX or Vulkan, simulate input or modify game files.
@@ -51,7 +66,7 @@ A ground-up redesign. The safe backend (recovery files, helper process, test-the
 | Ctrl+Alt+R | Reset display colors |
 | Ctrl+Alt+N | Revert to native resolution |
 | Ctrl+Alt+P | Apply next profile |
-| Ctrl+Alt+Up / Down | Brightness up / down |
+| Ctrl+Alt+PageUp / PageDown | Brightness up / down |
 | Ctrl+Alt+H | Show or hide the window |
 | Ctrl+K, F8, Ctrl+1..7 | Search, crosshair, jump to page (window focused) |
 
