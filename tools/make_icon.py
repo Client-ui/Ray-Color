@@ -20,11 +20,11 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "assets"
 
-# Palette (matches the app theme)
-TILE_TOP, TILE_BOTTOM = (46, 28, 82), (19, 13, 30)        # #2E1C52 -> #130D1E
-GLOW = (124, 58, 237)                                       # #7C3AED
-EDGE = (147, 51, 234)                                       # #9333EA
-ORANGE_TOP, ORANGE_BOTTOM = (253, 186, 116), (249, 115, 22)  # #FDBA74 -> #F97316
+# Palette (matches the default "Prism" accent of the app)
+TILE_TOP, TILE_BOTTOM = (139, 92, 246), (244, 114, 182)    # #8B5CF6 -> #F472B6
+GLOW = (255, 255, 255)
+EDGE = (255, 255, 255)
+ORANGE_TOP, ORANGE_BOTTOM = (255, 255, 255), (234, 228, 255)  # white mark, faint lilac base
 
 ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
@@ -66,11 +66,12 @@ def render(size):
     ImageDraw.Draw(tile_mask).rounded_rectangle(
         (margin, margin, s - 1 - margin, s - 1 - margin), radius=radius, fill=255)
 
-    # Tile: vertical purple gradient + soft violet glow behind the crosshair
-    rgb = vertical_gradient(s, TILE_TOP, TILE_BOTTOM).astype(float)
+    # Tile: diagonal violet-to-pink gradient + soft glow behind the crosshair
     yy, xx = np.mgrid[0:s, 0:s]
+    t = ((xx + yy) / (2.0 * s))[..., None]
+    rgb = np.array(TILE_TOP, float) * (1 - t) + np.array(TILE_BOTTOM, float) * t
     dist = np.hypot(xx - s / 2, yy - s / 2) / (s / 2)
-    glow = np.clip(1.0 - dist / 0.85, 0.0, 1.0) ** 1.6 * (0.55 if size >= 32 else 0.35)
+    glow = np.clip(1.0 - dist / 0.85, 0.0, 1.0) ** 1.6 * (0.16 if size >= 32 else 0.10)
     rgb = rgb * (1 - glow[..., None]) + np.array(GLOW, float) * glow[..., None]
     tile = Image.fromarray(rgb.astype(np.uint8), "RGB").convert("RGBA")
     tile.putalpha(tile_mask)
@@ -102,7 +103,7 @@ def render(size):
     d.ellipse((c - r, c - r, c + r, c + r), fill=255)
 
     # Soft drop shadow so the orange separates from the glow
-    shadow = Image.new("RGBA", (s, s), (10, 5, 20, 0))
+    shadow = Image.new("RGBA", (s, s), (60, 20, 110, 0))
     off = round(s * 0.012)
     shifted = Image.new("L", (s, s), 0)
     shifted.paste(mask, (0, off))

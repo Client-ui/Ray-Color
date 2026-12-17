@@ -20,7 +20,7 @@ jobs:
 
       - name: Check the code and run the unit tests
         run: |
-          python -m py_compile ray_color.py
+          python -m compileall -q ray_color.py raycolor
           python -m unittest discover -s tests -v
 
       - name: Build app with PyInstaller (Python is bundled inside)

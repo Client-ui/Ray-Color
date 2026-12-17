@@ -1,114 +1,101 @@
 # Ray Color
 
-A small Windows-only desktop comfort utility with a purple and orange dark theme: a click-through crosshair overlay, a safe resolution switcher, and gamma, brightness, contrast and warmth controls.
+A Windows display studio: a click-through **crosshair overlay**, a safe **resolution switcher** and **gamma, vibrance and color controls**, wrapped in a custom-drawn dark interface with profiles, a command palette, calibration screens and an eye-care timer.
 
-One Python file, standard library only (`tkinter` + `ctypes`).
+Python standard library only (`tkinter` + `ctypes`). No third-party packages at runtime.
+
+![Home](docs/home.png)
+
+| Crosshair | Colors | Profiles |
+| --- | --- | --- |
+| ![Crosshair](docs/crosshair.png) | ![Colors](docs/colors.png) | ![Profiles](docs/profiles.png) |
 
 ## Safety notice
 
 Ray Color runs entirely outside of games. It does **not** read or write game memory, inject DLLs, hook DirectX or Vulkan, simulate input or modify game files.
 
-That is **not a guarantee** against anti-cheat action. Strict anti-cheat systems can occasionally flag external overlays and display utilities, and some games and tournaments forbid crosshair overlays. Check the rules of the games you play. Your monitor's built-in crosshair and picture settings, and your GPU vendor's software, are always the safest zero-risk alternative. Use at your own risk.
+That is **not a guarantee** against anti-cheat action. Strict anti-cheat systems can occasionally flag external overlays and display utilities, and some games and tournaments forbid crosshair overlays. Check the rules of the games you play. Your monitor's built-in crosshair and your GPU vendor's software are the zero-risk alternatives. Use at your own risk.
 
 ## Install (no Python needed)
 
-Download `RayColorSetup.exe` from the [Releases](../../releases) page and run it. It installs for your user only (no admin rights) and adds a Start menu entry. Windows SmartScreen may warn about an unsigned app: choose **More info > Run anyway**.
+Download `RayColorSetup.exe` from the [Releases](../../releases) page. It installs for your user only (no admin rights) and adds a Start menu entry. Windows SmartScreen may warn about an unsigned app: choose **More info > Run anyway**.
 
 ## Run from source
 
-## Requirements
-
-- Windows 10 or 11
-- Python 3.9 or newer from [python.org](https://www.python.org/downloads/windows/) (keep "tcl/tk and IDLE" selected during setup)
-
-## Run
+Needs Windows 10/11 and Python 3.9+ from [python.org](https://www.python.org/downloads/windows/) (keep "tcl/tk and IDLE" ticked).
 
 ```powershell
-py ray_color.py
+py ray_color.py      # or: pyw ray_color.py   (no console window)
 ```
 
-To start it without a console window:
+## What is new in 2.0
 
-```powershell
-pyw ray_color.py
-```
+A ground-up redesign. The safe backend (recovery files, helper process, test-then-apply modes) is unchanged; everything you see is new.
 
-## Features
-
-### Crosshair overlay
-- 8 shapes (Cross, Dot, Circle, Cross + Dot, T-Shape, Circle + Dot, Square, X) and 8 one-click quick styles
-- Size, thickness, gap, opacity, center-dot size, outline on/off and width, any color
-- Advanced: choose the monitor, nudge the position up to 300 px, **Locate crosshair** (flashes a big ring where it is drawn) and Re-center
-- Live preview on dark, gray or bright backgrounds; the on/off state is remembered between launches
-- Overlay is made click-through and transparent *before* it is shown, so it cannot steal focus from your game
-
-The overlay shows over the desktop and windowed or borderless games. It does **not** show over exclusive fullscreen (set the game to Borderless; "Fullscreen optimizations" can also hide overlays). The app has a built-in "Crosshair not showing?" checklist.
-
-### Resolution and aspect ratio
-- Presets: 1920x1080, 1440x1080, 1280x960, 1680x1050, 1280x1024, plus custom sizes with live aspect ratio
-- Each mode is tested with Windows before it is applied
-- 10-second auto-revert confirmation and a "Revert to Native Resolution" button
-- Changes are never saved to the registry and are undone when you exit
-
-Only modes your display driver reports can be applied. For others, create a custom resolution in your GPU software first.
-
-**Stretched scaling toggle:** switch it on to make a non-native shape (for example 1440x1080 on a 16:9 screen) fill the whole panel instead of showing black bars. It uses the Windows Display Configuration API (`SetDisplayConfig`, scaling = `DISPLAYCONFIG_SCALING_STRETCHED`), is validated before it is applied, is re-applied after each resolution change and is never saved. If the driver refuses or silently ignores it, the switch snaps back and the status bar says so; use the GPU-software steps below instead.
-
-### Display colors
-- Gamma, brightness, contrast and warmth sliders
-- 9 presets: Default, Eye Comfort, Night, Reading, High Clarity, FPS Competitive, Vivid, Cinema, Muted. They also set vibrance when available; the matching preset is highlighted
-- **Digital Vibrance** slider (0-100%) with live readout and a reset button. On NVIDIA GPUs it drives the same Digital Vibrance setting as the NVIDIA control panel through NVIDIA's own driver library (also works in exclusive fullscreen). Otherwise a Windows software saturation effect is used (desktop, windowed and borderless only; all monitors). If neither works, the slider is disabled and says why.
-- "Reset Display Colors" button, automatic restore on exit, and recovery on next launch after a crash
-
-## Background mode and remembered settings
-
-- The **X button hides Ray Color to the tray** instead of closing it, so hotkeys, the crosshair, colors and vibrance keep working. Click the tray icon (check the hidden-icons arrow) to reopen, or right-click it for **Exit and undo changes**. The **Quit** button in the window does the same. If Windows refuses a tray icon, X minimizes to the taskbar instead.
-- Every launch restores last time's colors, vibrance and crosshair on/off state (the "Apply my saved colors when Ray Color starts" switch controls colors and vibrance; it is on by default for new settings files, so turn it on once if you had it off). Resolution and scaling are deliberately *not* re-applied at launch.
-- If the app is force-ended (Task Manager "End task"), a small helper process of the same exe waits for it to die and then undoes gamma, NVIDIA vibrance, resolution and scaling changes. Best effort: if you end the whole process tree at once the helper can die too, in which case the next launch recovers the colors automatically.
-
-## Animations
-
-Buttons fade on hover, switches slide, sliders glide when a preset is applied, tabs slide with a moving underline, and the status dot pulses on new messages. Turn them off with the **Animations** switch in the footer. They also turn off automatically if Windows animation effects are disabled.
-
-## Quick actions
-
-The header always shows **Crosshair on/off**, **Reset all** (colors, vibrance, resolution and scaling in one click) and **Quit**.
+- **New look:** sidebar navigation, rounded cards, gradient accents, animated controls, five accent themes (Prism, Solar, Ocean, Mint, Crimson).
+- **Home:** live tiles for crosshair, colors, display and profile, quick actions, hotkey list and an activity log.
+- **Command palette (Ctrl+K):** type to jump to any page or run any action, preset, style or profile.
+- **Profiles:** save crosshair + colors + vibrance under a name, 4 starter profiles, apply one automatically at launch, cycle with Ctrl+Alt+P, and **share as a text code** (`RAY1-...`) that friends can import.
+- **Crosshair:** 11 shapes (new: Diamond, Chevron, Corners), 12 quick styles drawn as live tiles, a real HSV color picker with hex input, swatches and recent colors, outline color, preview scenes (dark, gray, bright, game-like) with 1x/2x/4x zoom, randomize.
+- **Colors:** 12 presets with live swatches, a before/after **live preview**, type-in slider values, and a **night schedule** that switches to a warm preset between two times and restores your colors afterwards.
+- **Display:** detected-mode dropdown, refresh-rate chooser, favorite resolutions, stretch diagram, 10-second auto-revert dialog.
+- **Tools:** 7 full-screen test patterns (black level, white level, gradient banding, color bars, gamma check, geometry, dead pixels), **eye-care 20-20-20 reminders**, system info and a copy-diagnostics button.
+- **Settings:** close-to-tray choice, start with Windows, start hidden, export/import/reset settings.
+- **More hotkeys and tray actions:** brightness up/down, next profile, show/hide window; the tray menu can toggle the crosshair and reset colors.
 
 ## Hotkeys
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+Alt+X | Toggle crosshair (works anywhere) |
-| Ctrl+Alt+R | Reset display colors (works anywhere) |
-| Ctrl+Alt+N | Revert to native resolution (works anywhere) |
-| F8 | Toggle crosshair (Ray Color window focused) |
+| Ctrl+Alt+X | Toggle crosshair |
+| Ctrl+Alt+R | Reset display colors |
+| Ctrl+Alt+N | Revert to native resolution |
+| Ctrl+Alt+P | Apply next profile |
+| Ctrl+Alt+Up / Down | Brightness up / down |
+| Ctrl+Alt+H | Show or hide the window |
+| Ctrl+K, F8, Ctrl+1..7 | Search, crosshair, jump to page (window focused) |
 
-If another program already owns a shortcut, Ray Color says so in its status bar. Windows may also block global hotkeys while an app running as administrator is focused.
+If another program owns a shortcut, Ray Color says so in the status bar. Windows may block global hotkeys while an app running as administrator is focused.
 
-## Stretched resolution (GPU software fallback)
+## Crosshair overlay
 
-If the in-app toggle is blocked by your driver, set scaling in your graphics software. No game files are touched.
+The overlay is made click-through and transparent *before* it is shown, so it cannot steal focus from your game. It shows over the desktop and windowed or borderless games, **not** exclusive fullscreen (switch the game to Borderless; "Fullscreen optimizations" can also hide overlays). The app has a built-in "Crosshair not showing?" checklist and a **Locate** button.
 
-| GPU | Where | Setting |
-| --- | --- | --- |
-| NVIDIA | NVIDIA App > System > Displays, or Control Panel > Adjust desktop size and position | Full-screen, perform scaling on GPU |
-| AMD | AMD Software: Adrenalin Edition > display settings | GPU Scaling on, Scaling Mode: Full panel |
-| Intel | Intel Graphics Software > Display | Scaling Mode: GPU Scaling, then Stretched |
+## Resolution, scaling and colors
 
-Menu names change between driver versions. Some laptops and games ignore GPU scaling, and some games need the same resolution chosen in their own video menu. When the desktop is stretched, the crosshair is stretched with it.
- 
-## Icon and build
+- Each mode is tested with Windows before it is applied, with a 10-second auto-revert, and is never saved to the registry. Only modes your driver reports can be applied; create others in your GPU software first.
+- **Stretched scaling** uses the Windows Display Configuration API, is validated before it is applied and never saved. If the driver refuses, the switch snaps back and says so.
+- **Digital vibrance** drives NVIDIA's Digital Vibrance through the driver library on NVIDIA GPUs (also in exclusive fullscreen); otherwise a Windows software saturation effect is used (desktop, windowed and borderless only). If neither works, the control is disabled and explains why.
+- Colors, vibrance, resolution and scaling are undone on exit. If the app is force-ended, a helper process restores them; if that is also killed, the next launch recovers colors automatically.
 
-The icon lives in `assets/` (`ray_color.png` 1024 px source, `ray_color.ico` 16-256 px with hand-tuned small sizes). Regenerate it with `python tools/make_icon.py` (needs Pillow and NumPy). The installer shows a Desktop shortcut option (ticked by default) that uses the icon; the window and taskbar use it too. Run the tests with `python -m unittest discover -s tests`.
+## Background mode
 
-## Settings
+The X button hides Ray Color to the tray (change it in Settings), so hotkeys, the crosshair, colors and the night schedule keep working. Right-click the tray icon for **Exit and undo changes**.
 
-Settings are saved to `ray_color_config.json`: in `%APPDATA%\Ray Color` for the installed app, or next to the script when run from source. The file is excluded from Git. Delete it to return to defaults.
+## Project layout
+
+```
+ray_color.py          entry point
+raycolor/core.py      config, crosshair geometry, color math, profiles, every Windows call
+raycolor/theme.py     design tokens, accents, animation engine, drawing helpers and icons
+raycolor/widgets.py   custom widgets (cards, buttons, sliders, color picker, dropdown, ...)
+raycolor/overlays.py  toasts, dialogs, command palette, break reminder, test patterns
+raycolor/pages.py     the seven pages
+raycolor/app.py       window shell, navigation and all actions
+tests/                unit tests (no screen needed)
+tools/make_icon.py    regenerates assets/ (needs Pillow and NumPy)
+```
+
+Run the tests with `python -m unittest discover -s tests`.
+
+## Settings file
+
+Saved to `ray_color_config.json`: in `%APPDATA%\Ray Color` for the installed app, or in the project folder when run from source. Delete it to return to defaults. Settings from 1.x are read as they are.
 
 ## Troubleshooting
 
 - **Colors do not change:** turn off HDR, and check Night light, f.lux and GPU color settings. Remote desktop and some drivers block gamma changes.
-- **"Windows refused those values":** Windows limits how far the gamma ramp can move. Use milder settings.
-- **Screen stuck on a bad mode:** press Ctrl+Alt+N or wait for the countdown. Restarting Windows also restores your saved resolution and colors.
-- **Multiple monitors:** all features act on the primary monitor (the software vibrance fallback affects every monitor).
-- **Vibrance slider disabled:** no NVIDIA driver control and no Windows color effect were available. Use your GPU control panel.
+- **"Windows refused those values":** use milder settings; Windows limits how far the gamma ramp can move.
+- **Screen stuck on a bad mode:** press Ctrl+Alt+N or wait for the countdown.
+- **Multiple monitors:** color features act on the primary monitor.
+- **Vibrance disabled:** no NVIDIA driver control and no Windows color effect were available; use your GPU control panel.

@@ -12,7 +12,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import ray_color as rc  # noqa: E402
+import raycolor.core as rc  # noqa: E402
+
+try:
+    from raycolor import theme  # needs tkinter
+except ImportError:  # pragma: no cover
+    theme = None
 
 
 class StructLayoutTests(unittest.TestCase):
@@ -352,15 +357,16 @@ class RampTests(unittest.TestCase):
             self.assertEqual(channel, sorted(channel))
 
 
+@unittest.skipIf(theme is None, "tkinter not installed")
 class AnimationHelperTests(unittest.TestCase):
     def test_mix_endpoints_and_midpoint(self):
-        self.assertEqual(rc.mix("#000000", "#FFFFFF", 0), "#000000")
-        self.assertEqual(rc.mix("#000000", "#FFFFFF", 1), "#FFFFFF")
-        self.assertEqual(rc.mix("#000000", "#FFFFFF", 2), "#FFFFFF")  # clamped
-        self.assertEqual(rc.mix("#FF0000", "#0000FF", 0.5), "#800080")
+        self.assertEqual(theme.mix("#000000", "#FFFFFF", 0), "#000000")
+        self.assertEqual(theme.mix("#000000", "#FFFFFF", 1), "#FFFFFF")
+        self.assertEqual(theme.mix("#000000", "#FFFFFF", 2), "#FFFFFF")  # clamped
+        self.assertEqual(theme.mix("#FF0000", "#0000FF", 0.5), "#800080")
 
     def test_easing_runs_from_zero_to_one(self):
-        for fn in (rc.ease_out, rc.ease_back, rc.linear):
+        for fn in (theme.ease_out, theme.ease_back, theme.linear):
             self.assertAlmostEqual(fn(0.0), 0.0)
             self.assertAlmostEqual(fn(1.0), 1.0)
 
@@ -368,6 +374,101 @@ class AnimationHelperTests(unittest.TestCase):
         self.assertTrue(rc.merge_config({})["ui"]["animations"])
         self.assertFalse(rc.merge_config({"ui": {"animations": False}})["ui"]["animations"])
         self.assertTrue(rc.merge_config({"ui": {"animations": "no"}})["ui"]["animations"])
+
+    def test_every_accent_has_a_palette(self):
+        self.assertEqual(tuple(theme.ACCENTS), rc.ACCENT_NAMES)
+        for name, (start, end, on) in theme.ACCENTS.items():
+            for color in (start, end, on):
+                self.assertTrue(rc.is_hex(color), name)
+
+
+class ProfileTests(unittest.TestCase):
+    def test_share_code_round_trip(self):
+        profile = rc.BUILTIN_PROFILES["Competitive"]
+        name, decoded = rc.decode_profile(rc.encode_profile("My pick", profile))
+        self.assertEqual(name, "My pick")
+        self.assertEqual(decoded, profile)
+
+    def test_bad_codes_are_rejected_not_raised(self):
+        for text in ("", "hello", "RAY1-", "RAY1-@@@@", "RAY1-" + "A" * 50, None, 42):
+            self.assertIsNone(rc.decode_profile(text), text)
+
+    def test_hostile_values_are_clamped(self):
+        profile = rc.clean_profile({"crosshair": {"size": 99999, "shape": "Nope", "color": "red"},
+                                    "color": {"gamma": 50, "vibrance": -5}})
+        self.assertEqual(profile["crosshair"]["size"], 60)
+        self.assertEqual(profile["crosshair"]["shape"], "Cross")
+        self.assertEqual(profile["crosshair"]["color"], rc.DEFAULT_COLOR)
+        self.assertEqual(profile["color"]["gamma"], 1.5)
+        self.assertEqual(profile["color"]["vibrance"], 0)
+
+    def test_oversized_payload_is_refused(self):
+        import base64, zlib
+        bomb = base64.urlsafe_b64encode(zlib.compress(b"{" + b" " * 5_000_000 + b"}")).decode()
+        self.assertIsNone(rc.decode_profile(rc.SHARE_PREFIX + bomb))
+
+    def test_config_keeps_valid_profiles_only(self):
+        good = rc.BUILTIN_PROFILES["Precision"]
+        cfg = rc.merge_config({"profiles": {"Ok": good, "": good, "Bad": "x", "x" * 40: good}})
+        self.assertEqual(list(cfg["profiles"]), ["Ok"])
+
+    def test_builtin_profiles_are_valid(self):
+        self.assertGreaterEqual(len(rc.BUILTIN_PROFILES), 4)
+        for name, profile in rc.BUILTIN_PROFILES.items():
+            self.assertEqual(rc.clean_profile(profile), profile, name)
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_window_past_midnight(self):
+        start, end = rc.parse_clock("22:00"), rc.parse_clock("07:00")
+        self.assertTrue(rc.in_window(23 * 60, start, end))
+        self.assertTrue(rc.in_window(3 * 60, start, end))
+        self.assertFalse(rc.in_window(12 * 60, start, end))
+        self.assertFalse(rc.in_window(7 * 60, start, end))
+
+    def test_same_day_window_and_empty_window(self):
+        self.assertTrue(rc.in_window(13 * 60, 12 * 60, 14 * 60))
+        self.assertFalse(rc.in_window(15 * 60, 12 * 60, 14 * 60))
+        self.assertFalse(rc.in_window(5, 100, 100))
+
+    def test_clock_parsing(self):
+        self.assertEqual(rc.parse_clock("7:05"), 425)
+        self.assertEqual(rc.parse_clock("24:00", -1), -1)
+        self.assertEqual(rc.parse_clock("soon", -1), -1)
+        self.assertEqual(rc.clock_text(425), "07:05")
+
+    def test_config_repairs_bad_schedule(self):
+        auto = rc.merge_config({"automation": {"night_start": "99:99", "night_preset": "Default",
+                                               "break_minutes": 1}})["automation"]
+        self.assertEqual(auto["night_start"], "22:00")
+        self.assertEqual(auto["night_preset"], "Night")
+        self.assertEqual(auto["break_minutes"], 5)
+
+
+class NewConfigTests(unittest.TestCase):
+    def test_favorites_and_recents_are_validated(self):
+        cfg = rc.merge_config({"resolution": {"favorites": [[1920, 1080], [1, 1], "x", [1920, 1080]]},
+                               "ui": {"recent_colors": ["#abcdef", "nope", 5], "accent": "Nope"}})
+        self.assertEqual(cfg["resolution"]["favorites"], [[1920, 1080]])
+        self.assertEqual(cfg["ui"]["recent_colors"], ["#ABCDEF"])
+        self.assertEqual(cfg["ui"]["accent"], "Prism")
+
+    def test_new_quick_styles_and_shapes_exist(self):
+        for shape in ("Diamond", "Chevron", "Corners"):
+            self.assertIn(shape, rc.SHAPES)
+
+
+class ModeListTests(unittest.TestCase):
+    def test_list_modes_is_sorted_unique_and_32_bit_only(self):
+        class Mode:
+            def __init__(self, w, h, hz, bits=32):
+                self.dmPelsWidth, self.dmPelsHeight = w, h
+                self.dmDisplayFrequency, self.dmBitsPerPel = hz, bits
+        table = [Mode(1280, 720, 60), Mode(1920, 1080, 60), Mode(1920, 1080, 144),
+                 Mode(1920, 1080, 60), Mode(640, 480, 60, 16)]
+        api = rc.WinAPI.__new__(rc.WinAPI)
+        api._mode = lambda i: table[i] if i < len(table) else None
+        self.assertEqual(api.list_modes(), [(1920, 1080, 144), (1920, 1080, 60), (1280, 720, 60)])
 
 
 if __name__ == "__main__":
