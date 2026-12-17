@@ -491,5 +491,27 @@ class ScaleTests(unittest.TestCase):
         self.assertLessEqual(cfg["ui"]["zoom"], 150)
 
 
+class FeatureTests(unittest.TestCase):
+    def test_exe_names(self):
+        self.assertEqual(rc.clean_exe("C:\\Games\\CS2\\CS2.exe"), "cs2.exe")
+        for bad in ("cs2", "a;b.exe", "", None, "x" * 80 + ".exe"):
+            self.assertIsNone(rc.clean_exe(bad))
+
+    def test_rules_cleaned(self):
+        cfg = rc.merge_config({"rules": [{"exe": "A.exe", "profile": "P", "stretch": True},
+                                         {"exe": "a.exe", "profile": "Q"}, {"exe": "bad"}, 5]})
+        self.assertEqual(len(cfg["rules"]), 1)
+        self.assertTrue(cfg["rules"][0]["stretch"])
+
+    def test_stretch_clamped(self):
+        cfg = rc.merge_config({"stretch": {"x": 9999, "y": 1}})
+        self.assertEqual((cfg["stretch"]["x"], cfg["stretch"]["y"]), (250, 100))
+
+    def test_image_validation(self):
+        self.assertIsNotNone(rc.image_problem(""))
+        self.assertIsNotNone(rc.image_problem("x.bmp"))
+        self.assertEqual(rc.merge_config({"crosshair": {"image": "evil.exe"}})["crosshair"]["image"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -195,7 +195,7 @@ class ScrollFrame(tk.Frame):
 class Card(tk.Frame):
     """Rounded surface. Add content to .body; put header widgets (badges, toggles) in .actions."""
 
-    def __init__(self, parent, title=None, subtitle=None, pad=18, radius=14, surface=None,
+    def __init__(self, parent, title=None, subtitle=None, pad=22, radius=18, surface=None,
                  clickable=None, accent=False):
         self.accent = accent
         self.parent_bg = parent["bg"]
@@ -309,7 +309,7 @@ class Button(tk.Canvas):
     def __init__(self, parent, text="", command=None, kind="secondary", icon=None, small=False,
                  selected=False, tip=None):
         self.small = small
-        self.height = px(32 if small else 40)
+        self.height = px(34 if small else 44)
         super().__init__(parent, height=self.height, bg=parent["bg"], highlightthickness=0, bd=0,
                          cursor="hand2", takefocus=1)
         self.text, self.command, self.kind, self.icon = text, command, kind, icon
@@ -546,7 +546,7 @@ class Slider(tk.Frame):
         self.entry = None
         self.canvas = tk.Canvas(self, height=px(30), bg=self["bg"], highlightthickness=0,
                                 takefocus=1, cursor="hand2")
-        self.canvas.pack(fill="x", pady=(px(2), 0))
+        self.canvas.pack(fill="x", pady=(px(4), px(2)))
         c = self.canvas
         c.bind("<Configure>", lambda _e: self.redraw())
         c.bind("<Button-1>", self._press)

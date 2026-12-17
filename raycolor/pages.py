@@ -19,12 +19,12 @@ from .widgets import (Badge, Button, Card, ColorPicker, Field, ScrollFrame, Segm
                       Slider, Tile, Toggle, crosshair_painter, divider, kbd, label, note,
                       scaled_crosshair, crosshair_extent)
 
-PAGE_ORDER = ("Home", "Crosshair", "Colors", "Display", "Profiles", "Tools", "Settings")
+PAGE_ORDER = ("Home", "Crosshair", "Colors", "Display", "Games", "Profiles", "Tools", "Settings")
 
 
 def make_page(name, app, parent):
     return {"Home": HomePage, "Crosshair": CrosshairPage, "Colors": ColorsPage,
-            "Display": DisplayPage, "Profiles": ProfilesPage, "Tools": ToolsPage,
+            "Display": DisplayPage, "Games": GamesPage, "Profiles": ProfilesPage, "Tools": ToolsPage,
             "Settings": SettingsPage}[name](app, parent)
 
 
@@ -82,7 +82,7 @@ class Page:
 
     def relayout(self, mode):
         self.mode = mode
-        gap = px(16)
+        gap = px(22)
         for card, _col in self.items:
             card.pack_forget()
         for frame in self.col:
@@ -464,7 +464,7 @@ class CrosshairPage(Page):
         for key, (text, low, high, step) in CROSS_RANGES.items():
             slider = Slider(look.body, text, low, high, step, cfg[key],
                             lambda v, k=key: app.set_cross(k, v), default=DEFAULT_CONFIG["crosshair"][key])
-            slider.pack(fill="x", pady=px(4))
+            slider.pack(fill="x", pady=px(6))
             self.sliders[key] = slider
 
         scaling = self.card("Scaling", "Same crosshair on every monitor, even at 4K or high Windows scaling.", col=1)
@@ -481,11 +481,23 @@ class CrosshairPage(Page):
         self.info = note(scaling.body, app.overlay_info(), T.DIM)
         self.info.pack(fill="x", pady=(px(10), 0))
 
+        image = self.card("Custom image", "Use your own PNG or GIF as the crosshair. Transparent "
+                          "areas stay see-through.", col=1)
+        row_i = row_frame(image.body)
+        Button(row_i, "Choose image", app.choose_crosshair_image, kind="secondary", icon="folder").pack(side="left")
+        Button(row_i, "Use shapes again", app.clear_crosshair_image, kind="ghost", icon="reset").pack(
+            side="left", padx=px(6))
+        self.image_note = note(image.body, "", T.DIM)
+        self.image_note.pack(fill="x", pady=(px(8), 0))
+
         color = self.card("Color", col=1)
         self.picker = ColorPicker(color.body, cfg["color"], self._picked)
         self.picker.pack(anchor="w")
         for widget in (self.picker.sv, self.picker.hue_bar):
             widget.bind("<ButtonRelease-1>", lambda _e: self._remember(), add="+")
+        Button(color.body, "Pick from screen", app.pick_screen_color, kind="secondary",
+               icon="eye", tip="Click any pixel on screen to copy its color").pack(
+            anchor="w", pady=(px(12), 0))
         label(color.body, "Swatches", 9, T.DIM, True).pack(fill="x", pady=(px(14), px(4)))
         self.swatches = SwatchRow(color.body, [c for c, _ in SWATCHES], self._swatch)
         self.swatches.pack(fill="x")
@@ -523,7 +535,7 @@ class CrosshairPage(Page):
             text, low, high, step = CROSS_ADVANCED[key]
             slider = Slider(position.body, text, low, high, step, cfg[key],
                             lambda v, k=key: app.set_cross(k, v), default=DEFAULT_CONFIG["crosshair"][key])
-            slider.pack(fill="x", pady=px(4))
+            slider.pack(fill="x", pady=px(6))
             self.sliders[key] = slider
 
         help_card = self.card("Crosshair not showing?", col=1)
@@ -587,7 +599,8 @@ class CrosshairPage(Page):
         cfg = scaled_crosshair(self.app.config["crosshair"], self.zoom * self.app.crosshair_factor())
         sample = {"Dark": "#0B0B14", "Gray": "#6E6E78", "Bright": "#EDEDF4", "Scene": "#3A3050",
                   "Day": "#8A8F98", "Foliage": "#2B4A2B"}[self.scene]
-        shown = dict(cfg, color=mix(sample, cfg["color"], cfg["opacity"] / 100),
+        image = self.app.image_for(cfg.get("image", ""), self.zoom * self.app.crosshair_factor())
+        shown = dict(cfg, **({"_image": image} if image is not None else {}), color=mix(sample, cfg["color"], cfg["opacity"] / 100),
                      outline_color=mix(sample, cfg["outline_color"], cfg["opacity"] / 100))
         draw_tagged(c, "xh", lambda: draw_crosshair(c, int(w / 2), shown, int(h / 2)))
 
@@ -598,6 +611,9 @@ class CrosshairPage(Page):
             if source != key:
                 slider.set(cfg[key], animate)
         self.auto_var.set(cfg.get("auto_scale", False))
+        path = cfg.get("image", "")
+        self.image_note.config(text=("Using: " + path.replace("\\", "/").split("/")[-1]) if path else
+                               "Using the built-in shapes. Images up to 512 px, 2 MB.")
         self.info.config(text=app.overlay_info())
         self.paint()
         self.outline_var.set(cfg["outline"])
@@ -671,7 +687,7 @@ class ColorsPage(Page):
         for key, (text, low, high, step) in COLOR_RANGES.items():
             slider = Slider(tune.body, text, low, high, step, cfg[key], lambda v, k=key: app.set_color(k, v),
                             default=COLOR_DEFAULTS[key])
-            slider.pack(fill="x", pady=px(4))
+            slider.pack(fill="x", pady=px(6))
             self.sliders[key] = slider
         Button(tune.body, "Reset display colors", app.reset_colors, kind="primary", icon="reset").pack(
             fill="x", pady=(px(12), 0))
@@ -786,6 +802,168 @@ class ColorsPage(Page):
 
 
 # ================================================================ Display
+
+class StretchDiagram(tk.Canvas):
+    """Before / after: the same scene normal and stretched by the chosen factors."""
+
+    def __init__(self, parent, factors):
+        super().__init__(parent, height=px(120), bg=parent["bg"], highlightthickness=0)
+        self.factors = factors
+        self.bind("<Configure>", lambda _e: self.redraw())
+
+    def show(self, sx, sy):
+        self.factors = (sx, sy)
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        total = self.winfo_width()
+        if total < px(120):
+            return
+        sx, sy = self.factors
+        half = (total - px(20)) // 2
+        h = min(px(86), int(half / (16 / 9)))
+        w = int(h * 16 / 9)
+        for index, (title, fx, fy) in enumerate((("Normal", 1.0, 1.0), ("Stretched", sx / 100, sy / 100))):
+            left = index * (half + px(20)) + (half - w) // 2
+            active = index == 1
+            rrect(self, left, 0, left + w, h, px(8), fill="#07070D",
+                  outline=T.A1 if active else T.BORDER, width=2 if active else 1)
+            gradient_h(self, left + 3, 3, left + w - 3, h - 3, mix(T.SURFACE, T.A1, 0.45),
+                       mix(T.SURFACE, T.A2, 0.45), r=px(5), step=3)
+            cx, cy = left + w / 2, h / 2
+            rx, ry = min(h * 0.26 * fx, w / 2 - 4), min(h * 0.26 * fy, h / 2 - 4)
+            self.create_oval(cx - rx, cy - ry, cx + rx, cy + ry, fill="#FFFFFF", outline="")
+            self.create_text(left + w / 2, h + px(16), text=title,
+                             fill=T.TEXT if active else T.DIM, font=font(9, active))
+
+
+class GamesPage(Page):
+    title, subtitle = "Games", "Stretch your screen without changing resolution, and switch setups per game."
+
+    def build(self):
+        app = self.app
+        cfg = app.config["stretch"]
+
+        stretch = self.card("Screen stretch", "Fill the screen with a 4:3 look while Windows stays at native resolution.", col=0)
+        self.stretch_var = tk.BooleanVar(value=app.stretch.running)
+        Toggle(stretch.body, "Screen stretch", self.stretch_var,
+               lambda: app.toggle_stretch(self.stretch_var.get()),
+               "Ctrl+Alt+S from anywhere.").pack(fill="x", pady=(0, px(10)))
+        self.diagram = StretchDiagram(stretch.body, (cfg["x"], cfg["y"]))
+        self.diagram.pack(fill="x", pady=(0, px(8)))
+        self.stretch_sliders = {}
+        for key, text in (("x", "Horizontal stretch %"), ("y", "Vertical stretch %")):
+            slider = Slider(stretch.body, text, *core.STRETCH_RANGE, 1, cfg[key],
+                            lambda v, k=key: app.set_stretch(k, v), default=core.DEFAULT_CONFIG["stretch"][key])
+            slider.pack(fill="x", pady=px(6))
+            self.stretch_sliders[key] = slider
+        label(stretch.body, "Presets", 9, T.DIM, True).pack(fill="x", pady=(px(10), px(4)))
+        grid = tk.Frame(stretch.body, bg=T.SURFACE)
+        grid.pack(fill="x")
+        grid_of(grid, [Button(grid, name, lambda n=name: app.use_stretch_preset(n), small=True)
+                       for name in core.STRETCH_PRESETS], 3)
+        self.stretch_note = note(stretch.body, "", T.DIM)
+        self.stretch_note.pack(fill="x", pady=(px(12), 0))
+
+        how = self.card("How it works", col=0)
+        for text in ("Shows the middle of your screen, enlarged. Nothing about your display mode changes, so "
+                     "alt-tab is instant and there is no black flash.",
+                     "Works with windowed and borderless games. Exclusive fullscreen bypasses it; switch the "
+                     "game to borderless.",
+                     "It is a picture: the mouse still works on the normal screen. It suits shooters where you "
+                     "aim with raw input. Your crosshair stays sharp and is not stretched.",
+                     "Shortcut Ctrl+Alt+S. Quitting Ray Color always turns it off. Some anti-cheat systems "
+                     "dislike overlays; check your game's rules."):
+            line = row_frame(how.body, pady=(0, px(6)))
+            tk.Canvas(line, width=px(6), height=px(6), bg=T.SURFACE, highlightthickness=0).pack(
+                side="left", anchor="n", pady=px(6))
+            line.winfo_children()[0].create_oval(0, 0, px(6), px(6), fill=T.A1, outline="")
+            note(line, text, T.MUTED).pack(side="left", fill="x", expand=True, padx=(px(8), 0))
+
+        rules = self.card("Game rules", "When one of these programs is in front, its setup switches on. Switch away and "
+                                        "your normal setup returns.", col=1)
+        self.rules_var = tk.BooleanVar(value=app.config["automation"]["rules_enabled"])
+        Toggle(rules.body, "Switch automatically", self.rules_var,
+               lambda: app.set_auto("rules_enabled", self.rules_var.get())).pack(fill="x", pady=(0, px(8)))
+        self.rules_box = tk.Frame(rules.body, bg=T.SURFACE)
+        self.rules_box.pack(fill="x")
+
+        add = self.card("Add a game", "Type the program name, or let Ray Color detect it.", col=1)
+        label(add.body, "Program", 9, T.DIM, True).pack(fill="x", pady=(0, px(4)))
+        self.exe_var = tk.StringVar()
+        line = row_frame(add.body)
+        Field(line, self.exe_var, width=16, mono_font=True, on_enter=self._add).pack(side="left", fill="x", expand=True)
+        Button(line, "Detect (5 s)", self._detect, kind="secondary", icon="search").pack(
+            side="left", padx=(px(8), 0))
+        note(add.body, "Click Detect, then switch to the game. After 5 seconds Ray Color reads which program "
+                       "is in front.", T.DIM).pack(fill="x", pady=(px(6), 0))
+        label(add.body, "Setup to use", 9, T.DIM, True).pack(fill="x", pady=(px(12), px(4)))
+        names = app.profile_names()
+        self.profile_value = names[0] if names else ""
+        self.profile_select = Select(add.body, names, self.profile_value,
+                                     lambda v: setattr(self, "profile_value", v), width=220,
+                                     placeholder="Choose a profile")
+        self.profile_select.pack(anchor="w")
+        self.rule_stretch_var = tk.BooleanVar(value=False)
+        Toggle(add.body, "Also turn on screen stretch", self.rule_stretch_var, None,
+               "Uses your stretch values from the left.").pack(fill="x", pady=(px(12), 0))
+        Button(add.body, "Add game rule", self._add, kind="primary", icon="plus").pack(
+            anchor="w", pady=(px(12), 0))
+
+        app.on("stretch", self.refresh)
+        app.on("rules", self.refresh_rules)
+        self.refresh()
+        self.refresh_rules()
+
+    def _add(self):
+        if self.app.add_rule(self.exe_var.get(), self.profile_value, self.rule_stretch_var.get()):
+            self.exe_var.set("")
+
+    def _detect(self):
+        def got(exe):
+            self.exe_var.set(exe or "")
+            self.app.toast(f"Detected {exe}" if exe else "Could not read the program in front.",
+                           "ok" if exe else "warn")
+        self.app.detect_game(got)
+
+    def refresh(self, source=None, animate=False, **_kw):
+        app, cfg = self.app, self.app.config["stretch"]
+        self.stretch_var.set(app.stretch.running)
+        for key, slider in self.stretch_sliders.items():
+            if source != key:
+                slider.set(cfg[key], animate)
+        self.diagram.show(cfg["x"], cfg["y"])
+        if app.stretch.running:
+            self.stretch_note.config(text="On. The picture is stretched; your display mode is unchanged.", fg=T.OK)
+        elif app.stretch.error:
+            self.stretch_note.config(text=app.stretch.error, fg=T.WARN)
+        else:
+            self.stretch_note.config(text="Off. Turn it on with the switch or Ctrl+Alt+S.", fg=T.DIM)
+
+    def refresh_rules(self, **_kw):
+        app = self.app
+        for child in self.rules_box.winfo_children():
+            child.destroy()
+        if not app.config["rules"]:
+            note(self.rules_box, "No rules yet. Add your first game below.", T.DIM).pack(fill="x")
+            return
+        for rule in app.config["rules"]:
+            active = bool(app.rule_active and app.rule_active["exe"] == rule["exe"])
+            card = Card(self.rules_box, pad=10, radius=12, surface=T.SURFACE2)
+            card.pack(fill="x", pady=px(6))
+            line = tk.Frame(card.body, bg=T.SURFACE2)
+            line.pack(fill="x")
+            texts = tk.Frame(line, bg=T.SURFACE2)
+            texts.pack(side="left", fill="x", expand=True)
+            label(texts, rule["exe"], 10, T.TEXT, True, bg=T.SURFACE2).pack(fill="x")
+            extra = (rule["profile"] or "no profile") + ("  \u00b7  stretch on" if rule["stretch"] else "")
+            label(texts, extra, 9, T.MUTED, bg=T.SURFACE2).pack(fill="x")
+            Button(line, "", lambda e=rule["exe"]: app.delete_rule(e), kind="ghost", small=True,
+                   icon="trash", tip="Remove rule").pack(side="right")
+            if active:
+                Badge(line, "ACTIVE", T.OK).pack(side="right", padx=px(6))
+
 
 class ScalingDiagram(tk.Canvas):
     """Two mini screens: the picture with black bars versus stretched to fill the panel."""
@@ -1077,7 +1255,7 @@ class ProfilesPage(Page):
         app = self.app
         profile = app.get_profile(name)
         card = Card(parent, pad=12, radius=12, surface=T.SURFACE2)
-        card.pack(fill="x", pady=px(4))
+        card.pack(fill="x", pady=px(6))
         line = tk.Frame(card.body, bg=T.SURFACE2)
         line.pack(fill="x")
         art = Tile(line, "", lambda: app.apply_profile(name),
@@ -1153,7 +1331,7 @@ class ToolsPage(Page):
                                      ("break_seconds", "Break length (seconds)", 10, 120)):
             slider = Slider(care.body, text, low, high, 1, auto[key], lambda v, k=key: app.set_auto(k, v),
                             default=DEFAULT_CONFIG["automation"][key])
-            slider.pack(fill="x", pady=px(4))
+            slider.pack(fill="x", pady=px(6))
             self.care_sliders[key] = slider
         Button(care.body, "Take a break now", app.break_now, icon="eye").pack(anchor="w", pady=(px(10), 0))
 
@@ -1218,7 +1396,7 @@ class ToolsPage(Page):
                 ("Tray icon", "Yes" if app.tray_ok else "No"), ("Version", core.APP_VERSION)]
         for key, value in rows:
             line = tk.Frame(self.info_box, bg=T.SURFACE)
-            line.pack(fill="x", pady=px(4))
+            line.pack(fill="x", pady=px(6))
             label(line, key, 10, T.MUTED).pack(side="left")
             label(line, value, 10, T.TEXT, True).pack(side="right")
             divider(self.info_box)
@@ -1276,7 +1454,7 @@ class SettingsPage(Page):
         keys = self.card("Keyboard shortcuts", col=1)
         for combo, text in app.HOTKEY_HELP:
             line = tk.Frame(keys.body, bg=T.SURFACE)
-            line.pack(fill="x", pady=px(4))
+            line.pack(fill="x", pady=px(6))
             kbd(line, combo).pack(side="left")
             label(line, text, 10, T.MUTED).pack(side="left", padx=px(12))
         note(keys.body, "If another program owns a shortcut, Ray Color says so in the status bar at launch. "

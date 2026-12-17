@@ -26,7 +26,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 APP_NAME = "Ray Color"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.4.0"
 APP_ID = "RayColor.DesktopUtility"  # taskbar identity, so the icon is ours and not Python's
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if getattr(sys, "frozen", False):  # installed build: keep settings in the user's profile
@@ -123,16 +123,25 @@ DEFAULT_CONFIG = {
     "crosshair": {"shape": "Cross", "size": 8, "thickness": 2, "gap": 4,
                   "opacity": 100, "outline": True, "color": DEFAULT_COLOR, "enabled": False,
                   "dot": 2, "outline_width": 1, "offset_x": 0, "offset_y": 0, "monitor": 0,
-                  "outline_color": "#000000", "scale": 100, "auto_scale": False},
+                  "outline_color": "#000000", "scale": 100, "auto_scale": False, "image": ""},
     "resolution": {"width": 1440, "height": 1080, "confirm": True, "notes": "", "refresh": 0},
     "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=True),
     "ui": {"animations": True, "accent": "Crimson", "close_to_tray": True,
            "start_minimized": False, "default_profile": "", "active_profile": "",
            "zoom": 100},
     "automation": {"break_enabled": False, "break_minutes": 20, "break_seconds": 20,
-                   "night_enabled": False, "night_start": "22:00", "night_end": "07:00",
+                   "rules_enabled": True, "night_enabled": False, "night_start": "22:00", "night_end": "07:00",
                    "night_preset": "Night"},
+    "stretch": {"x": 133, "y": 100, "enabled": False},
 }
+MAX_RULES = 24
+STRETCH_RANGE = (100, 250)
+# Horizontal stretch that makes a 16:9 screen look like the given classic aspect.
+STRETCH_PRESETS = {"4:3 look": (133, 100), "5:4 look": (142, 100), "16:10 look": (111, 100),
+                   "Wide 1.5\u00d7": (150, 100), "Off": (100, 100)}
+IMAGE_TYPES = (".png", ".gif")
+MAX_IMAGE_BYTES = 2_000_000
+MAX_IMAGE_SIDE = 512
 PROFILE_CROSS_KEYS = ("shape", "size", "thickness", "gap", "opacity", "outline", "color", "dot",
                       "outline_width", "offset_x", "offset_y", "outline_color", "scale",
                       "auto_scale")
@@ -160,6 +169,40 @@ def scale_crosshair(cfg, factor):
     out["outline_width"] = max(1, out["outline_width"])
     out["thickness"] = max(1, int(round(cfg["thickness"] * factor)))
     return out
+
+
+def attach_image(cfg, factor, master=None):
+    """Return cfg with a '_image' PhotoImage (scaled by factor) when cfg['image'] is usable;
+    the returned dict is always a copy. Large or unreadable files are ignored."""
+    out = dict(cfg)
+    out.pop("_image", None)
+    path = cfg.get("image", "")
+    if image_problem(path):
+        return out
+    import tkinter as tk
+    try:
+        photo = tk.PhotoImage(master=master, file=path)
+        width, height = photo.width(), photo.height()
+        if max(width, height) > MAX_IMAGE_SIDE or min(width, height) < 1:
+            return out
+        if abs(factor - 1) > 0.01:
+            photo = _resize(photo, factor)
+        out["_image"] = photo
+    except (tk.TclError, MemoryError, ValueError):
+        pass
+    return out
+
+
+def _resize(photo, factor):
+    """Scale a PhotoImage by a float factor using integer zoom/subsample (approximate)."""
+    from fractions import Fraction
+    ratio = Fraction(factor).limit_denominator(8)
+    up, down = max(1, ratio.numerator), max(1, ratio.denominator)
+    if up > 1:
+        photo = photo.zoom(up, up)
+    if down > 1:
+        photo = photo.subsample(down, down)
+    return photo
 
 
 def effective_scale(cfg, monitor_height):
@@ -202,6 +245,7 @@ def merge_config(data):
     result["ui"]["recent_colors"] = []
     result["resolution"]["favorites"] = []
     result["profiles"] = {}
+    result["rules"] = []
     if not isinstance(data, dict):
         return result
     for section, defaults in list(result.items()):
@@ -262,6 +306,20 @@ def merge_config(data):
         auto[key] = clock_text(parse_clock(auto[key], 22 * 60 if key == "night_start" else 7 * 60))
     if auto["night_preset"] not in COLOR_PRESETS or auto["night_preset"] == "Default":
         auto["night_preset"] = "Night"
+    stretch = result["stretch"]
+    for key in ("x", "y"):
+        stretch[key] = int(clamp(stretch[key], *STRETCH_RANGE))
+    result["rules"] = []
+    saved_rules = data.get("rules")
+    if isinstance(saved_rules, list):
+        for item in saved_rules:
+            rule = clean_rule(item)
+            if rule and all(rule["exe"] != r["exe"] for r in result["rules"]):
+                result["rules"].append(rule)
+        result["rules"] = result["rules"][:MAX_RULES]
+    image = cross["image"]
+    if len(image) > 400 or not image.lower().endswith(IMAGE_TYPES):
+        cross["image"] = ""
     saved_profiles = data.get("profiles")
     if isinstance(saved_profiles, dict):
         for name, profile in saved_profiles.items():
@@ -269,6 +327,44 @@ def merge_config(data):
             if clean and valid_profile_name(name) and len(result["profiles"]) < MAX_PROFILES:
                 result["profiles"][name.strip()] = clean
     return result
+
+
+def clean_exe(text):
+    """'C:\\Games\\CS2\\cs2.exe' or ' CS2.EXE ' -> 'cs2.exe'; None when it is not a plain exe name."""
+    if not isinstance(text, str):
+        return None
+    name = text.replace("\\", "/").split("/")[-1].strip().lower()
+    if not name.endswith(".exe") or not 5 <= len(name) <= 64:
+        return None
+    if not re.fullmatch(r"[a-z0-9 ._\-()+\[\]]+", name):
+        return None
+    return name
+
+
+def clean_rule(item):
+    """A game rule: when `exe` is in front, apply `profile` and (optionally) the screen stretch."""
+    if not isinstance(item, dict):
+        return None
+    exe = clean_exe(item.get("exe"))
+    profile = item.get("profile")
+    if exe is None or not isinstance(profile, str) or len(profile) > 32:
+        return None
+    return {"exe": exe, "profile": profile.strip(), "stretch": item.get("stretch") is True}
+
+
+def image_problem(path):
+    """None when path is a usable crosshair image, else a short reason."""
+    if not isinstance(path, str) or not path:
+        return "No image chosen."
+    if not path.lower().endswith(IMAGE_TYPES):
+        return "Use a PNG or GIF file."
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return "That file is missing."
+    if size > MAX_IMAGE_BYTES:
+        return "That file is too big (2 MB max)."
+    return None
 
 
 def valid_profile_name(name):
@@ -459,6 +555,11 @@ def draw_crosshair(canvas, center, cfg, cy=None):
     """Draw the crosshair described by cfg around (center, cy); cy defaults to center."""
     cx = center
     cy = center if cy is None else cy
+    image = cfg.get("_image")
+    if image is not None:
+        canvas.create_image(cx, cy, image=image)
+        canvas.crosshair_image = image  # keep a reference or Tk drops it
+        return
     color = cfg["color"]
     if color.lower() == OVERLAY_KEY:
         color = "#020304"  # keep it from becoming invisible
@@ -1165,6 +1266,56 @@ class WinAPI:
 
     def foreground_window(self):
         return self.user.GetForegroundWindow()
+
+    def foreground_exe(self):
+        """Lower-case exe name of the program in front ('cs2.exe'), or '' when unknown."""
+        try:
+            hwnd = self.user.GetForegroundWindow()
+            if not hwnd:
+                return ""
+            pid = wintypes.DWORD(0)
+            self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if not pid.value:
+                return ""
+            kernel = self.kernel
+            declare(kernel.OpenProcess, wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            declare(kernel.QueryFullProcessImageNameW, wintypes.BOOL, wintypes.HANDLE,
+                    wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+            declare(kernel.CloseHandle, wintypes.BOOL, wintypes.HANDLE)
+            handle = kernel.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return ""
+            try:
+                buffer = ctypes.create_unicode_buffer(1024)
+                length = wintypes.DWORD(len(buffer))
+                if kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(length)):
+                    return buffer.value.replace("\\", "/").split("/")[-1].lower()
+            finally:
+                kernel.CloseHandle(handle)
+        except (OSError, AttributeError, ValueError):
+            pass
+        return ""
+
+    def cursor_pos(self):
+        point = wintypes.POINT()
+        self.user.GetCursorPos(ctypes.byref(point))
+        return point.x, point.y
+
+    def pixel_at(self, x, y):
+        """'#RRGGBB' of the screen pixel at (x, y), or None."""
+        dc = self.user.GetDC(None)
+        if not dc:
+            return None
+        try:
+            declare(self.gdi.GetPixel, wintypes.DWORD, wintypes.HDC, ctypes.c_int, ctypes.c_int)
+            value = self.gdi.GetPixel(dc, int(x), int(y))
+            if value == 0xFFFFFFFF:
+                return None
+            return "#%02X%02X%02X" % (value & 255, (value >> 8) & 255, (value >> 16) & 255)
+        except (OSError, AttributeError):
+            return None
+        finally:
+            self.user.ReleaseDC(None, dc)
 
     def focus_window(self, hwnd):
         if hwnd:

@@ -3,6 +3,7 @@
 import atexit
 import queue
 import random
+import os
 import sys
 import time
 import tkinter as tk
@@ -16,7 +17,8 @@ from .core import (APP_NAME, APP_VERSION, BUILTIN_PROFILES, COLOR_DEFAULTS, COLO
                    linear_ramp, merge_config, parse_clock, percent_from_level,
                    profile_from_config, read_json, resource_path, valid_profile_name,
                    valid_ramp, write_json)
-from .overlays import (BreakWindow, CommandPalette, Dialog, TestPattern, Toast, PATTERNS)
+from .overlays import (BreakWindow, CommandPalette, Dialog, EyeDropper, TestPattern, Toast, PATTERNS)
+from .stretch import ScreenStretch
 from .theme import (T, animate, draw_icon, draw_logo, ease_back, font, gradient_h, gradient_v,
                     init_fonts, init_scale,
                     mix, px, rrect, set_accent, set_animations)
@@ -30,7 +32,7 @@ class NavItem(tk.Canvas):
     """Sidebar entry: icon, label, animated active pill and an optional status dot."""
 
     def __init__(self, parent, name, icon, command, shortcut):
-        super().__init__(parent, height=px(42), bg=parent["bg"], highlightthickness=0, bd=0,
+        super().__init__(parent, height=px(46), bg=parent["bg"], highlightthickness=0, bd=0,
                          cursor="hand2", takefocus=1)
         self.name, self.icon, self.command, self.shortcut = name, icon, command, shortcut
         self.active, self.hot, self.dot, self.focused = 0.0, 0.0, None, False
@@ -92,11 +94,12 @@ class NavItem(tk.Canvas):
 class RayColorApp:
     HOTKEYS = {1: (ord("X"), "Ctrl+Alt+X"), 2: (ord("R"), "Ctrl+Alt+R"),
                3: (ord("N"), "Ctrl+Alt+N"), 4: (ord("P"), "Ctrl+Alt+P"),
-               5: (0x21, "Ctrl+Alt+PgUp"), 6: (0x22, "Ctrl+Alt+PgDn"), 7: (ord("H"), "Ctrl+Alt+H")}
+               5: (0x21, "Ctrl+Alt+PgUp"), 6: (0x22, "Ctrl+Alt+PgDn"), 7: (ord("H"), "Ctrl+Alt+H"),
+               8: (ord("S"), "Ctrl+Alt+S")}
     HOTKEY_HELP = (
         ("Ctrl+Alt+X", "Toggle the crosshair"), ("Ctrl+Alt+R", "Reset display colors"),
         ("Ctrl+Alt+N", "Back to native resolution"), ("Ctrl+Alt+P", "Next profile"),
-        ("Ctrl+Alt+PgUp / PgDn", "Brightness up / down"), ("Ctrl+Alt+H", "Show or hide this window"),
+        ("Ctrl+Alt+PgUp / PgDn", "Brightness up / down"), ("Ctrl+Alt+H", "Show or hide this window"), ("Ctrl+Alt+S", "Toggle screen stretch"),
         ("Ctrl+K", "Search commands (in this window)"), ("F8", "Toggle the crosshair (in this window)"))
 
     def __init__(self, root, api, start_hidden=False):
@@ -121,6 +124,9 @@ class RayColorApp:
         self.break_due, self.break_window = None, None
         self.recovered = False
         self.test_window = None
+        self.stretch = ScreenStretch(root, api)
+        self.rule_active = None
+        self._image_cache = {}
 
         self._apply_animation_pref()
         self._load_original_ramp()
@@ -250,8 +256,8 @@ class RayColorApp:
         nav_box = tk.Frame(side, bg=T.SIDEBAR)
         nav_box.pack(fill="x", padx=px(10))
         icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors",
-                 "Display": "display", "Profiles": "profiles", "Tools": "tools",
-                 "Settings": "settings"}
+                 "Display": "display", "Games": "bolt", "Profiles": "profiles",
+                 "Tools": "tools", "Settings": "settings"}
         sections = {"Crosshair": "CUSTOMIZE", "Tools": "SYSTEM"}
         for number, name in enumerate(PAGE_ORDER, 1):
             if name in sections:
@@ -441,7 +447,7 @@ class RayColorApp:
     def commands(self):
         items = []
         icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors", "Display": "display",
-                 "Profiles": "profiles", "Tools": "tools", "Settings": "settings"}
+                 "Games": "bolt", "Profiles": "profiles", "Tools": "tools", "Settings": "settings"}
         for name in PAGE_ORDER:
             items.append((f"Go to {name}", "Page", icons[name], lambda n=name: self.go(n)))
         items += [
@@ -453,6 +459,9 @@ class RayColorApp:
             ("Reset everything", "Panic", "reset", self.reset_all),
             ("Revert to native resolution", "Display", "display", self.revert_resolution),
             ("Take an eye break now", "Eye care", "eye", self.break_now),
+            ("Toggle screen stretch", "Games", "bolt", self.toggle_stretch),
+            ("Pick a color from the screen", "Crosshair", "eye", self.pick_screen_color),
+            ("Use an image as the crosshair", "Crosshair", "folder", self.choose_crosshair_image),
             ("Hide to tray", "Window", "power", self.hide_window),
             ("Quit and undo changes", "Window", "power", self.quit_app),
         ]
@@ -571,12 +580,35 @@ class RayColorApp:
         """The total multiplier applied to the real overlay (scale slider x auto scale)."""
         return effective_scale(self.config["crosshair"], self.overlay_monitor()[1][3])
 
+    def image_for(self, path, factor):
+        """A cached, scaled PhotoImage for the custom crosshair, or None."""
+        if core.image_problem(path):
+            return None
+        try:
+            stamp = os.path.getmtime(path)
+        except OSError:
+            return None
+        key = (path, stamp, round(factor, 3))
+        if key not in self._image_cache:
+            if len(self._image_cache) > 6:
+                self._image_cache.clear()
+            self._image_cache[key] = core.attach_image(
+                {"image": path}, factor, self.root).get("_image")
+        return self._image_cache[key]
+
     def effective_crosshair(self):
-        return scale_crosshair(self.config["crosshair"], self.crosshair_factor())
+        factor = self.crosshair_factor()
+        cfg = scale_crosshair(self.config["crosshair"], factor)
+        image = self.image_for(cfg.get("image", ""), factor)
+        if image is not None:
+            cfg["_image"] = image
+        return cfg
 
     def overlay_geometry(self):
         cfg = self.effective_crosshair()
         size = 2 * (cfg["size"] + cfg["gap"] + cfg["thickness"] + cfg["outline_width"] + 4)
+        if cfg.get("_image") is not None:
+            size = max(cfg["_image"].width(), cfg["_image"].height()) + 8
         left, top, width, height = self.overlay_monitor()[1][:4]
         return (size, left + width // 2 - size // 2 + cfg["offset_x"],
                 top + height // 2 - size // 2 + cfg["offset_y"])
@@ -598,7 +630,8 @@ class RayColorApp:
         if self.overlay is None:
             return
         size, x, y = self.overlay_geometry()
-        self._last_geometry = (size, x, y, self.config["crosshair"]["scale"])
+        self._last_geometry = (size, x, y, self.config["crosshair"]["scale"],
+                               self.config["crosshair"]["image"])
         self.overlay_canvas.delete("all")
         core.draw_crosshair(self.overlay_canvas, size // 2, self.effective_crosshair())
         self.overlay.geometry(f"{size}x{size}+{x}+{y}")
@@ -615,7 +648,7 @@ class RayColorApp:
         if self.crosshair_on and self.overlay is not None:
             size, x, y = self.overlay_geometry()
             wid = self.overlay_canvas.winfo_id()
-            if (size, x, y, self.config["crosshair"]["scale"]) != getattr(self, "_last_geometry", None):
+            if (size, x, y, self.config["crosshair"]["scale"], self.config["crosshair"]["image"]) != getattr(self, "_last_geometry", None):
                 self.draw_overlay()
             elif not self.api.overlay_matches(wid, x, y, size):
                 self._style_overlay()
@@ -1156,9 +1189,205 @@ class RayColorApp:
 
     def reset_all(self):
         self.reset_colors()
+        if self.stretch.running:
+            self.toggle_stretch(False)
         if self.resolution_changed or self.api.scaling.changed:
             self.revert_resolution()
         self.status("Everything is back to normal.", "ok", toast=True)
+
+    # ------------------------------------------------------------ custom crosshair image
+    def choose_crosshair_image(self):
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Choose a crosshair image",
+            filetypes=[("PNG or GIF image", "*.png *.gif")])
+        if path:
+            self.set_crosshair_image(path)
+
+    def set_crosshair_image(self, path):
+        problem = core.image_problem(path)
+        if problem:
+            self.status(problem, "warn", toast=True)
+            return False
+        factor = self.crosshair_factor()
+        if core.attach_image({"image": path}, 1.0, self.root).get("_image") is None:
+            self.status(f"Could not use that image. PNG or GIF up to {core.MAX_IMAGE_SIDE} px.",
+                        "warn", toast=True)
+            return False
+        self.set_cross("image", path)
+        self.status(f"Using your image as the crosshair (scale {factor:.2f}\u00d7).", "ok", toast=True)
+        return True
+
+    def clear_crosshair_image(self):
+        if self.config["crosshair"]["image"]:
+            self.set_cross("image", "")
+            self.status("Back to the built-in crosshair shapes.", "info", toast=True)
+
+    # ------------------------------------------------------------ screen eyedropper
+    def pick_screen_color(self, on_pick=None):
+        """Let the user click any pixel on screen; by default it becomes the crosshair color."""
+        if getattr(self, "dropper", None) is not None:
+            return
+        hidden = self.root.state() == "normal"
+
+        def done(color):
+            self.dropper = None
+            if hidden:
+                self.root.deiconify()
+            if color:
+                (on_pick or self._eyedrop_to_crosshair)(color)
+            else:
+                self.status("Color picking cancelled.", "info")
+
+        if hidden:
+            self.root.withdraw()
+        self.dropper = EyeDropper(self.root, self.api, done, self.api.monitors())
+
+    def _eyedrop_to_crosshair(self, color):
+        self.set_cross("color", color)
+        self.add_recent_color(color)
+        self.emit("crosshair", animate=True)
+        self.status(f"Crosshair color set to {color}.", "ok", toast=True)
+
+    # ------------------------------------------------------------ screen stretch
+    def stretch_rect(self):
+        left, top, width, height = self.overlay_monitor()[1][:4]
+        return left, top, width, height
+
+    def _overlay_ids(self):
+        return [self.overlay_canvas.winfo_id()] if self.overlay is not None else []
+
+    def toggle_stretch(self, force=None):
+        want = (not self.stretch.running) if force is None else force
+        if want:
+            cfg = self.config["stretch"]
+            if not self.stretch.start(self.stretch_rect(), cfg["x"], cfg["y"], self._overlay_ids()):
+                cfg["enabled"] = False
+                self.status(self.stretch.error or "Screen stretch could not start.", "warn", toast=True)
+            else:
+                cfg["enabled"] = True
+                if self.crosshair_on:
+                    self.api.keep_on_top(self.overlay_canvas.winfo_id())
+                self.status(f"Screen stretch on: {cfg['x']}% wide, {cfg['y']}% tall.", "ok", toast=True)
+        else:
+            self.stretch.stop()
+            self.config["stretch"]["enabled"] = False
+            if force is None:
+                self.status("Screen stretch off.", "info", toast=True)
+        self.schedule_save()
+        self.emit("stretch")
+
+    def set_stretch(self, key, value):
+        cfg = self.config["stretch"]
+        cfg[key] = int(clamp(value, *core.STRETCH_RANGE))
+        if self.stretch.running:
+            self.stretch.set_factor(cfg["x"], cfg["y"])
+        self.schedule_save()
+        self.emit("stretch", source=key)
+
+    def use_stretch_preset(self, name):
+        x, y = core.STRETCH_PRESETS[name]
+        cfg = self.config["stretch"]
+        cfg["x"], cfg["y"] = x, y
+        if name == "Off":
+            self.toggle_stretch(False)
+            self.status("Screen stretch off.", "info", toast=True)
+        else:
+            if self.stretch.running:
+                self.stretch.set_factor(x, y)
+            else:
+                self.toggle_stretch(True)
+        self.schedule_save()
+        self.emit("stretch", animate=True)
+
+    # ------------------------------------------------------------ game rules
+    def add_rule(self, exe, profile, stretch):
+        rule = core.clean_rule({"exe": exe, "profile": profile, "stretch": stretch})
+        if rule is None:
+            self.status("Enter the program name like cs2.exe (letters, numbers and .exe).", "warn", toast=True)
+            return False
+        rules = self.config["rules"]
+        rules[:] = [r for r in rules if r["exe"] != rule["exe"]]
+        if len(rules) >= core.MAX_RULES:
+            self.status(f"You can keep up to {core.MAX_RULES} game rules.", "warn", toast=True)
+            return False
+        rules.append(rule)
+        self.schedule_save()
+        self.emit("rules")
+        self.status(f"Rule saved for {rule['exe']}.", "ok", toast=True)
+        return True
+
+    def delete_rule(self, exe):
+        self.config["rules"][:] = [r for r in self.config["rules"] if r["exe"] != exe]
+        if self.rule_active and self.rule_active["exe"] == exe:
+            self._rule_end()
+        self.schedule_save()
+        self.emit("rules")
+
+    def detect_game(self, done, seconds=5):
+        """After a few seconds, report which program is in front (switch to the game first)."""
+        def grab():
+            done(self.api.foreground_exe())
+            self.show_window()
+        self.hide_window()
+        self.root.after(seconds * 1000, grab)
+
+    def _own_exes(self):
+        name = os.path.basename(sys.executable).lower()
+        return {name, "python.exe", "pythonw.exe", "ray color.exe", "raycolor.exe", "ray_color.exe"}
+
+    def _check_rules(self):
+        if not self.config["automation"]["rules_enabled"] or not self.config["rules"]:
+            if self.rule_active:
+                self._rule_end()
+            return
+        front = self.api.foreground_exe()
+        if not front or front in self._own_exes():
+            return  # unknown, or the user is looking at Ray Color itself: keep the current state
+        match = next((r for r in self.config["rules"] if r["exe"] == front), None)
+        if match and (not self.rule_active or self.rule_active["exe"] != front):
+            if self.rule_active:
+                self._rule_end(quiet=True)
+            self._rule_start(match)
+        elif not match and self.rule_active:
+            self._rule_end()
+
+    def _rule_start(self, rule):
+        self.rule_active = {
+            "exe": rule["exe"], "profile": self.config["ui"]["active_profile"],
+            "crosshair": dict(self.config["crosshair"]), "color": dict(self.config["color"]),
+            "stretch_was": self.stretch.running}
+        if rule["profile"] and self.get_profile(rule["profile"]):
+            self.apply_profile(rule["profile"], quiet=True)
+        if rule["stretch"] and not self.stretch.running:
+            self.toggle_stretch(True)
+        elif not rule["stretch"] and self.stretch.running:
+            self.rule_active["stretch_was"] = True
+        self.log(f"Game rule on: {rule['exe']}", "ok")
+        self.toast(f"Game profile on: {rule['exe']}")
+        self.emit("rules")
+
+    def _rule_end(self, quiet=False):
+        saved, self.rule_active = self.rule_active, None
+        if not saved:
+            return
+        # keep whatever the user changed on purpose in the game; only undo the rule's own effects
+        self.config["crosshair"].update({k: v for k, v in saved["crosshair"].items()
+                                         if k != "enabled"})
+        self.config["color"].update(saved["color"])
+        self.config["ui"]["active_profile"] = saved["profile"]
+        self.draw_overlay()
+        self.apply_colors()
+        self.apply_vibrance()
+        if self.stretch.running and not saved["stretch_was"]:
+            self.toggle_stretch(False)
+        self._update_header_badge()
+        self.emit("crosshair", animate=True)
+        self.emit("color", animate=True)
+        self.emit("profiles")
+        self.log(f"Game rule off: {saved['exe']}", "info")
+        if not quiet:
+            self.toast("Back to your normal setup.")
+        self.emit("rules")
 
     # ------------------------------------------------------------ automation
     def set_auto(self, key, value):
@@ -1222,6 +1451,8 @@ class RayColorApp:
         if remaining == 0 and self.break_window is None:
             self.break_now()
         self._ticks = getattr(self, "_ticks", 0) + 1
+        if self._ticks % 2 == 0:
+            self._check_rules()
         if self._ticks % 20 == 1:
             self._check_night()
         elif self.config["automation"]["break_enabled"]:
@@ -1241,6 +1472,7 @@ class RayColorApp:
         actions = {1: self.toggle_crosshair, 2: self.reset_colors, 3: self.revert_resolution,
                    4: self.cycle_profile, 5: lambda: self.adjust_brightness(2),
                    6: lambda: self.adjust_brightness(-2), 7: self.toggle_window,
+                   8: self.toggle_stretch,
                    10: self.show_window, 11: self.quit_app}
         while True:
             try:
@@ -1257,6 +1489,7 @@ class RayColorApp:
         if self.colors_changed and self.api.set_ramp(self.original_ramp):
             self.colors_changed = False
             self._remove_recovery()
+        self.stretch.stop()
         self.restore_vibrance()
         self.vibrance.close()
         if self.resolution_changed and self.api.restore_mode():

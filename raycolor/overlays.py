@@ -422,3 +422,71 @@ class TestPattern(tk.Toplevel):
                       fill="#FFFFFF", font=font(11, True))
         c.create_text(w / 2, px(56), text=hint + "  Left/Right: switch.  Esc: close.",
                       fill="#B0B0C8", font=font(9), width=px(640))
+
+
+class EyeDropper:
+    """Full-screen, almost invisible click catcher with a small color readout next to the cursor.
+    Click picks the color under the pointer, Esc or right click cancels."""
+
+    def __init__(self, root, api, done, monitors):
+        self.root, self.api, self.done, self.color = root, api, done, None
+        left = min(m[0] for m in monitors)
+        top = min(m[1] for m in monitors)
+        right = max(m[0] + m[2] for m in monitors)
+        bottom = max(m[1] + m[3] for m in monitors)
+        self.win = tk.Toplevel(root)
+        self.win.overrideredirect(True)
+        self.win.geometry(f"{right - left}x{bottom - top}+{left}+{top}")
+        self.win.configure(bg="#000000", cursor="crosshair")
+        self.win.attributes("-topmost", True)
+        try:
+            self.win.attributes("-alpha", 0.01)
+        except tk.TclError:
+            pass
+        self.tip = tk.Toplevel(root)
+        self.tip.overrideredirect(True)
+        self.tip.attributes("-topmost", True)
+        self.tip.configure(bg=T.BORDER)
+        box = tk.Frame(self.tip, bg=T.SURFACE)
+        box.pack(padx=1, pady=1)
+        self.chip = tk.Canvas(box, width=px(34), height=px(34), highlightthickness=0, bd=0, bg=T.SURFACE)
+        self.chip.pack(side="left", padx=px(8), pady=px(8))
+        words = tk.Frame(box, bg=T.SURFACE)
+        words.pack(side="left", padx=(0, px(12)))
+        self.hex = tk.Label(words, text="#------", bg=T.SURFACE, fg=T.TEXT, font=mono(11))
+        self.hex.pack(anchor="w")
+        tk.Label(words, text="Click to pick  \u00b7  Esc to cancel", bg=T.SURFACE, fg=T.DIM,
+                 font=font(8)).pack(anchor="w")
+        for sequence, handler in (("<Motion>", self._move), ("<Button-1>", self._click),
+                                  ("<Button-3>", self._cancel), ("<Escape>", self._cancel)):
+            self.win.bind(sequence, handler)
+        self.win.update_idletasks()
+        self.win.focus_force()
+        self._update(*api.cursor_pos())
+
+    def _update(self, x, y):
+        color = self.api.pixel_at(x, y)
+        if color:
+            self.color = color
+            self.chip.delete("all")
+            rrect(self.chip, 1, 1, px(33), px(33), px(8), fill=color, outline=T.BORDER)
+            self.hex.configure(text=color)
+        self.tip.geometry(f"+{x + px(22)}+{y + px(22)}")
+
+    def _move(self, event):
+        self._update(event.x_root, event.y_root)
+
+    def _click(self, event):
+        self._update(event.x_root, event.y_root)
+        self._finish(self.color)
+
+    def _cancel(self, _event=None):
+        self._finish(None)
+
+    def _finish(self, color):
+        for window in (self.tip, self.win):
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+        self.done(color)

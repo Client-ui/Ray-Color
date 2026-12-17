@@ -17,7 +17,7 @@ T = _Theme()
 BASE = {
     "BG": "#09090C", "SIDEBAR": "#0C0C10", "SURFACE": "#131318", "SURFACE2": "#1A1A21",
     "RAISED": "#25252E", "BORDER": "#2E2E3A", "HAIR": "#1E1E26",
-    "TEXT": "#F7F7FA", "MUTED": "#A6A6B8", "DIM": "#74748A",
+    "TEXT": "#EFEFF4", "MUTED": "#B4B4C4", "DIM": "#838399",
     "OK": "#34D399", "WARN": "#FBBF24", "ERROR": "#FB7185",
 }
 for _k, _v in BASE.items():

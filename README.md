@@ -10,6 +10,13 @@ Python standard library only (`tkinter` + `ctypes`). No third-party packages at 
 | --- | --- | --- |
 | ![Crosshair](docs/crosshair.png) | ![Colors](docs/colors.png) | ![Profiles](docs/profiles.png) |
 
+## What's new in 2.3
+
+- **Screen stretch (Games page).** Get the 4:3 stretched look in games without changing your resolution. Horizontal and vertical stretch sliders, presets (4:3, 5:4, 16:10), Ctrl+Alt+S. Built on the Windows Magnification API, so it works in windowed and borderless games (not exclusive fullscreen). The crosshair stays unstretched.
+- **Game rules.** Pick a program (or press Detect and switch to the game) and Ray Color applies a profile, and optionally the stretch, whenever that game is in front, then puts everything back when you leave.
+- **Custom image crosshair.** Use your own PNG or GIF (up to 512 px) with transparency.
+- **Screen eyedropper.** Click *Pick from screen* and grab any color to use for the crosshair.
+
 ## What's new in 2.2
 
 - **Crimson is now the default theme**, with a matching crimson-to-orange app icon. Surfaces pick up a tint of the active accent, nav items get a gradient highlight, headers and cards have accent details.
@@ -24,7 +31,7 @@ Python standard library only (`tkinter` + `ctypes`). No third-party packages at 
 
 | | | |
 |---|---|---|
-| ![Display](docs/display.png) | ![Tools](docs/tools.png) | ![Settings](docs/settings.png) |
+| ![Games](docs/games.png) | ![Display](docs/display.png) | ![Tools](docs/tools.png) | ![Settings](docs/settings.png) |
 | ![Day](docs/crosshair-day.png) | ![Foliage](docs/crosshair-foliage.png) | ![Palette](docs/palette.png) |
 | ![Solar](docs/accent-solar.png) | ![Ocean](docs/accent-ocean.png) | ![Mint](docs/accent-mint.png) |
 | ![Crimson](docs/accent-crimson.png) | ![Narrow](docs/narrow.png) | ![Large](docs/settings-large.png) |
@@ -71,6 +78,7 @@ A ground-up redesign. The safe backend (recovery files, helper process, test-the
 | Ctrl+Alt+N | Revert to native resolution |
 | Ctrl+Alt+P | Apply next profile |
 | Ctrl+Alt+PageUp / PageDown | Brightness up / down |
+| Ctrl+Alt+S | Toggle screen stretch |
 | Ctrl+Alt+H | Show or hide the window |
 | Ctrl+K, F8, Ctrl+1..7 | Search, crosshair, jump to page (window focused) |
 
