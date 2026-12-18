@@ -1,4 +1,4 @@
-"""Floating pieces: toasts, modal dialogs, the command palette, break reminders and the
+"""Floating pieces: toasts, modal dialogs, the command palette and the
 full-screen test patterns."""
 
 import time
@@ -238,76 +238,6 @@ class CommandPalette:
         callback = self.shown[number][3]
         self.close()
         self.app.root.after(10, callback)
-
-
-class BreakWindow(tk.Toplevel):
-    """20-20-20 reminder: bottom-right, always on top, never takes keyboard focus."""
-
-    def __init__(self, root, seconds, on_snooze, on_done):
-        super().__init__(root)
-        self.withdraw()
-        self.overrideredirect(True)
-        self.attributes("-topmost", True)
-        self.configure(bg=T.BORDER)
-        self.on_snooze, self.on_done, self.seconds, self.left = on_snooze, on_done, seconds, seconds
-        shell = tk.Frame(self, bg=T.SURFACE)
-        shell.pack(padx=1, pady=1)
-        body = tk.Frame(shell, bg=T.SURFACE)
-        body.pack(padx=px(20), pady=px(18))
-        row = tk.Frame(body, bg=T.SURFACE)
-        row.pack(fill="x")
-        icon = tk.Canvas(row, width=px(40), height=px(40), bg=T.SURFACE, highlightthickness=0)
-        icon.pack(side="left", padx=(0, px(14)))
-        gradient_h(icon, 0, 0, px(40), px(40), T.A1, T.A2, r=px(12), step=2)
-        draw_icon(icon, "eye", px(20), px(20), px(10), T.ON)
-        texts = tk.Frame(row, bg=T.SURFACE)
-        texts.pack(side="left")
-        label(texts, "Eye break", 12, T.TEXT, True).pack(fill="x")
-        self.hint = label(texts, "", 10, T.MUTED)
-        self.hint.pack(fill="x")
-        self.bar = tk.Canvas(body, width=px(300), height=px(6), bg=T.SURFACE, highlightthickness=0)
-        self.bar.pack(pady=(px(14), px(12)))
-        actions = tk.Frame(body, bg=T.SURFACE)
-        actions.pack(fill="x")
-        Button(actions, "Skip", self.finish, kind="ghost", small=True).pack(side="right")
-        Button(actions, "Snooze 5 min", self.snooze, small=True).pack(side="right", padx=px(6))
-        self.update_idletasks()
-        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
-        self.geometry(f"+{self.winfo_screenwidth() - w - px(24)}+{self.winfo_screenheight() - h - px(64)}")
-        self.deiconify()
-        self.closed = False
-        self._tick()
-
-    def _tick(self):
-        if self.closed:
-            return
-        self.hint.configure(text=f"Look at something about 6 m away for {self.left} s.")
-        fraction = self.left / max(self.seconds, 1)
-        self.bar.delete("all")
-        w = px(300)
-        rrect(self.bar, 0, 0, w, px(6), px(3), fill=T.RAISED, outline="")
-        if fraction > 0.01:
-            gradient_h(self.bar, 0, 0, w * fraction, px(6), T.A1, T.A2, r=px(3), step=3)
-        if self.left <= 0:
-            self.finish()
-            return
-        self.left -= 1
-        self.after(1000, self._tick)
-
-    def snooze(self):
-        self._close()
-        self.on_snooze()
-
-    def finish(self):
-        self._close()
-        self.on_done()
-
-    def _close(self):
-        self.closed = True
-        try:
-            self.destroy()
-        except tk.TclError:
-            pass
 
 
 PATTERNS = ("Black level", "White level", "Gradient", "Color bars", "Gamma check", "Geometry",

@@ -37,6 +37,8 @@ else:
 CONFIG_PATH = APP_DIR / "ray_color_config.json"
 RECOVERY_PATH = APP_DIR / "ray_color_recovery.json"
 VIBRANCE_RECOVERY_PATH = APP_DIR / "ray_color_vibrance_recovery.json"
+BOOST_MARKER_PATH = APP_DIR / "ray_color_boost_marker.json"
+ICON_DIR = APP_DIR / "icons"
 DISPLAY_MARKER_PATH = APP_DIR / "ray_color_display_marker.json"
 
 
@@ -50,7 +52,8 @@ ORANGE = "#FF7A59"  # default crosshair color (the app accent can differ)
 OVERLAY_KEY = "#010203"  # this exact color is rendered fully transparent
 
 DISCLAIMER = (
-    "Safety note: Ray Color never touches game processes or files, but strict anti-cheat "
+    "Safety note: Ray Color leaves game processes and files alone (the one exception is the "
+    "optional, off-by-default game priority boost), but strict anti-cheat "
     "systems can still flag external overlays and display utilities, and some games or "
     "tournaments forbid them. Your monitor's and GPU's built-in tools are the zero-risk choice."
 )
@@ -63,16 +66,14 @@ SWATCHES = (
     ("#FF00E5", "Magenta"), ("#B26BFF", "Violet"), ("#5B8CFF", "Blue"), ("#9AA0B4", "Steel"),
 )
 DEFAULT_COLOR = "#22E5FF"
-ACCENT_NAMES = ("Prism", "Solar", "Ocean", "Mint", "Crimson")
+ACCENT_NAMES = ("Aurora", "Prism", "Solar", "Ocean", "Mint", "Crimson")
 RES_PRESETS = ((1920, 1080), (1440, 1080), (1280, 960), (1680, 1050), (1280, 1024), (1024, 768))
 
 VIBRANCE_DEFAULT = 50  # percent; 50 is "no change" for the software fallback
 COLOR_DEFAULTS = {"gamma": 1.0, "brightness": 0, "contrast": 100, "warmth": 0}
 COLOR_PRESETS = {  # "vibrance": None means "your starting vibrance"
     "Default": {"gamma": 1.0, "brightness": 0, "contrast": 100, "warmth": 0, "vibrance": None},
-    "Eye Comfort": {"gamma": 1.0, "brightness": -3, "contrast": 96, "warmth": 55, "vibrance": 45},
     "Night": {"gamma": 1.0, "brightness": -8, "contrast": 94, "warmth": 80, "vibrance": 40},
-    "Reading": {"gamma": 1.05, "brightness": -2, "contrast": 100, "warmth": 35, "vibrance": 45},
     "High Clarity": {"gamma": 1.12, "brightness": 0, "contrast": 110, "warmth": 0, "vibrance": 60},
     "FPS Competitive": {"gamma": 1.25, "brightness": 4, "contrast": 108, "warmth": 0,
                         "vibrance": 70},
@@ -80,7 +81,6 @@ COLOR_PRESETS = {  # "vibrance": None means "your starting vibrance"
     "Vivid": {"gamma": 1.05, "brightness": 0, "contrast": 108, "warmth": 0, "vibrance": 75},
     "Cinema": {"gamma": 0.92, "brightness": -3, "contrast": 112, "warmth": 12, "vibrance": 58},
     "Sunset": {"gamma": 1.0, "brightness": -2, "contrast": 104, "warmth": 45, "vibrance": 62},
-    "Paper": {"gamma": 1.04, "brightness": 0, "contrast": 98, "warmth": 25, "vibrance": 15},
     "Muted": {"gamma": 1.0, "brightness": 0, "contrast": 96, "warmth": 0, "vibrance": 25},
 }
 COLOR_RANGES = {  # key: (label, minimum, maximum, step)
@@ -126,14 +126,22 @@ DEFAULT_CONFIG = {
                   "outline_color": "#000000", "scale": 100, "auto_scale": False, "image": ""},
     "resolution": {"width": 1440, "height": 1080, "confirm": True, "notes": "", "refresh": 0},
     "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=True),
-    "ui": {"animations": True, "accent": "Crimson", "close_to_tray": True,
+    "ui": {"animations": True, "accent": "Crimson", "surface": "Classic", "icon": "Crosshair", "icon_path": "",
+           "close_to_tray": True,
            "start_minimized": False, "default_profile": "", "active_profile": "",
            "zoom": 100},
-    "automation": {"break_enabled": False, "break_minutes": 20, "break_seconds": 20,
-                   "rules_enabled": True, "night_enabled": False, "night_start": "22:00", "night_end": "07:00",
+    "automation": {"rules_enabled": True, "night_enabled": False, "night_start": "22:00", "night_end": "07:00",
                    "night_preset": "Night"},
     "stretch": {"x": 133, "y": 100, "enabled": False},
+    # Game boost. Every item is undone when the boost ends. "priority" touches the game's own
+    # process, so it is off unless the user opts in.
+    "boost": {"power_plan": True, "game_mode": True, "priority": False, "enabled": False},
 }
+SURFACE_NAMES = ("Classic", "Midnight")
+DEFAULT_CONFIG["trainer"] = {"reaction_best": 0, "cps_best": 0.0}
+DEFAULT_CONFIG["playtime"] = {}      # exe name -> seconds in front (only programs in game rules)
+DEFAULT_CONFIG["sensitivity"] = {"dpi": 800, "sens": 1.0, "game": "Counter-Strike 2 / CS:GO",
+                                 "yaw": 0.022}
 MAX_RULES = 24
 STRETCH_RANGE = (100, 250)
 # Horizontal stretch that makes a 16:9 screen look like the given classic aspect.
@@ -246,11 +254,12 @@ def merge_config(data):
     result["resolution"]["favorites"] = []
     result["profiles"] = {}
     result["rules"] = []
+    result["playtime"] = {}
     if not isinstance(data, dict):
         return result
     for section, defaults in list(result.items()):
         saved = data.get(section)
-        if section == "profiles" or not isinstance(saved, dict):
+        if section in ("profiles", "playtime") or not isinstance(saved, dict):
             continue
         for key, default in defaults.items():
             value = saved.get(key, default)
@@ -284,7 +293,27 @@ def merge_config(data):
     ui = result["ui"]
     ui["zoom"] = int(clamp(ui["zoom"], 80, 150))
     if ui["accent"] not in ACCENT_NAMES:
-        ui["accent"] = ACCENT_NAMES[0]
+        ui["accent"] = DEFAULT_CONFIG["ui"]["accent"]
+    if ui["surface"] not in SURFACE_NAMES:
+        ui["surface"] = DEFAULT_CONFIG["ui"]["surface"]
+    trainer = result["trainer"]
+    trainer["reaction_best"] = int(clamp(trainer["reaction_best"], 0, 5000))
+    trainer["cps_best"] = round(clamp(trainer["cps_best"], 0, 50), 1)
+    saved_play = data.get("playtime")
+    if isinstance(saved_play, dict):
+        for name, seconds in list(saved_play.items())[:60]:
+            exe = clean_exe(name) if isinstance(name, str) else None
+            if (exe and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+                    and math.isfinite(seconds) and seconds >= 0):
+                result["playtime"][exe] = int(min(seconds, 10 ** 8))
+    sens = result["sensitivity"]
+    sens["dpi"] = int(clamp(sens["dpi"], 100, 32000))
+    sens["sens"] = round(clamp(sens["sens"], 0.0001, 1000.0), 4)
+    sens["yaw"] = round(clamp(sens["yaw"], 0.0001, 1.0), 6)
+    if len(sens["game"]) > 40:
+        sens["game"] = "Counter-Strike 2 / CS:GO"
+    if len(ui["icon"]) > 24 or len(ui["icon_path"]) > 500:
+        ui["icon"], ui["icon_path"] = DEFAULT_CONFIG["ui"]["icon"], ""
     saved_ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
     recent = saved_ui.get("recent_colors")
     if isinstance(recent, list):
@@ -300,8 +329,6 @@ def merge_config(data):
                 result["resolution"]["favorites"].append(list(item))
         result["resolution"]["favorites"] = result["resolution"]["favorites"][:MAX_FAVORITES]
     auto = result["automation"]
-    auto["break_minutes"] = int(clamp(auto["break_minutes"], 5, 180))
-    auto["break_seconds"] = int(clamp(auto["break_seconds"], 10, 300))
     for key in ("night_start", "night_end"):
         auto[key] = clock_text(parse_clock(auto[key], 22 * 60 if key == "night_start" else 7 * 60))
     if auto["night_preset"] not in COLOR_PRESETS or auto["night_preset"] == "Default":
@@ -349,7 +376,8 @@ def clean_rule(item):
     profile = item.get("profile")
     if exe is None or not isinstance(profile, str) or len(profile) > 32:
         return None
-    return {"exe": exe, "profile": profile.strip(), "stretch": item.get("stretch") is True}
+    return {"exe": exe, "profile": profile.strip(), "stretch": item.get("stretch") is True,
+            "boost": item.get("boost") is True}
 
 
 def image_problem(path):
@@ -1224,6 +1252,12 @@ class WinAPI:
         # HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
         self.user.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
 
+    def drop_topmost(self, child_id):
+        """Undo keep_on_top: the window goes back to the normal stacking order."""
+        hwnd = self.user.GetAncestor(child_id, 2)
+        # HWND_NOTOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        self.user.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+
     def dpi_percent(self):
         """Windows display scaling of the primary monitor, like 100, 125, 150."""
         dc = self.user.GetDC(None)
@@ -1267,14 +1301,22 @@ class WinAPI:
     def foreground_window(self):
         return self.user.GetForegroundWindow()
 
-    def foreground_exe(self):
-        """Lower-case exe name of the program in front ('cs2.exe'), or '' when unknown."""
+    def foreground_pid(self):
+        """Process id of the program in front, or 0 when unknown."""
         try:
             hwnd = self.user.GetForegroundWindow()
             if not hwnd:
-                return ""
+                return 0
             pid = wintypes.DWORD(0)
             self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return int(pid.value)
+        except (OSError, AttributeError, ValueError):
+            return 0
+
+    def foreground_exe(self):
+        """Lower-case exe name of the program in front ('cs2.exe'), or '' when unknown."""
+        try:
+            pid = wintypes.DWORD(self.foreground_pid())
             if not pid.value:
                 return ""
             kernel = self.kernel
@@ -1360,6 +1402,11 @@ class WinAPI:
         if getattr(self, "_tray", None):
             self._tray.remove()
 
+    def set_tray_icon(self, icon_path):
+        """Swap the notification-area icon in place. Returns False if that did not work."""
+        tray = getattr(self, "_tray", None)
+        return bool(tray and tray.set_icon(icon_path))
+
 
 class NotifyIconData(ctypes.Structure):  # NOTIFYICONDATAW
     _fields_ = [("cbSize", u32), ("hWnd", ctypes.c_void_p), ("uID", u32), ("uFlags", u32),
@@ -1443,6 +1490,23 @@ class TrayIcon:
 
     def _add(self):
         return self.shell.Shell_NotifyIconW(0, ctypes.byref(self.nid))  # NIM_ADD
+
+    def set_icon(self, icon_path):
+        try:
+            if not self.hwnd or self.nid is None:
+                return False
+            size = self.user.GetSystemMetrics(49)  # SM_CXSMICON
+            icon = self.user.LoadImageW(None, str(icon_path), 1, size, size, 0x10)
+            if not icon:
+                return False
+            old, self.icon = self.icon, icon
+            self.nid.hIcon = icon
+            ok = bool(self.shell.Shell_NotifyIconW(1, ctypes.byref(self.nid)))  # NIM_MODIFY
+            if old:
+                self.user.DestroyIcon(old)
+            return ok
+        except Exception:
+            return False
 
     def _wndproc(self, hwnd, msg, wparam, lparam):
         try:

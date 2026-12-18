@@ -3,8 +3,15 @@ vertically, without changing the display resolution.
 
 It uses the Windows Magnification API (the one behind the built-in Magnifier): a click-through,
 always-on-top host window holds a magnifier control whose source rectangle is the centre of the
-screen and whose transform scales x and y independently. Our own windows are excluded from the
-capture, so the crosshair stays crisp and unstretched.
+screen and whose transform scales x and y independently. Our own windows (the crosshair and this
+app) are excluded from the capture, so they stay crisp and unstretched.
+
+The host window is a plain native window created through ctypes, exactly like Microsoft's
+Magnification sample. An earlier version used a Tk window as the host; Tk repaints its own black
+client area over child windows, which is what produced a black screen.
+
+Every Windows call is checked. If anything fails, the stretch is torn down and the reason is
+reported instead of leaving a black overlay on the screen.
 
 Limits (by design of Windows, not something an app can change):
   * Games in exclusive fullscreen bypass it. Use windowed or borderless fullscreen.
@@ -17,32 +24,111 @@ from ctypes import wintypes
 
 from .core import STRETCH_RANGE, clamp
 
+WS_POPUP, WS_CHILD, WS_VISIBLE = 0x80000000, 0x40000000, 0x10000000
+WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW = 0x8, 0x20, 0x80
+WS_EX_LAYERED, WS_EX_NOACTIVATE = 0x80000, 0x08000000
+LWA_ALPHA = 0x2
+SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
+HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
+GA_ROOT = 2
+MAX_FAILED_FRAMES = 30        # about half a second of failed updates, then we stop
+
+LRESULT = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
 
 class MagTransform(ctypes.Structure):
     _fields_ = [("matrix", (ctypes.c_float * 3) * 3)]
 
 
-class ScreenStretch:
-    """Controller. api is the WinAPI object (only .user is used). Safe to call from Tk's thread."""
+class WndClassEx(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("style", wintypes.UINT), ("lpfnWndProc", WNDPROC),
+                ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HANDLE),
+                ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HANDLE),
+                ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR),
+                ("hIconSm", wintypes.HANDLE)]
 
-    WS_CHILD, WS_VISIBLE = 0x40000000, 0x10000000
-    EX = 0x80000 | 0x20 | 0x80 | 0x08000000  # layered, transparent, toolwindow, noactivate
+
+class _Native:
+    """Private ctypes bindings with exact signatures (kept apart from the app's WinAPI object so
+    nothing else is affected)."""
+
+    CLASS_NAME = "RayColorStretchHost"
+
+    def __init__(self):
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        W, I, U, B = wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.BOOL
+
+        def declare(fn, restype, *argtypes):
+            fn.restype, fn.argtypes = restype, list(argtypes)
+
+        declare(kernel.GetModuleHandleW, wintypes.HINSTANCE, wintypes.LPCWSTR)
+        declare(user.DefWindowProcW, LRESULT, W, U, wintypes.WPARAM, wintypes.LPARAM)
+        declare(user.RegisterClassExW, wintypes.ATOM, ctypes.POINTER(WndClassEx))
+        declare(user.LoadCursorW, wintypes.HANDLE, wintypes.HINSTANCE, ctypes.c_void_p)
+        declare(user.CreateWindowExW, W, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                wintypes.DWORD, I, I, I, I, W, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID)
+        declare(user.DestroyWindow, B, W)
+        declare(user.ShowWindow, B, W, I)
+        declare(user.SetLayeredWindowAttributes, B, W, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD)
+        declare(user.SetWindowPos, B, W, W, I, I, I, I, U)
+        declare(user.InvalidateRect, B, W, ctypes.c_void_p, B)
+        declare(user.GetAncestor, W, W, U)
+        self.user, self.kernel = user, kernel
+        self.instance = kernel.GetModuleHandleW(None)
+
+        # The window procedure must stay referenced for as long as the class exists.
+        self._proc = WNDPROC(lambda hwnd, msg, wparam, lparam:
+                             user.DefWindowProcW(hwnd, msg, wparam, lparam))
+        wc = WndClassEx()
+        wc.cbSize = ctypes.sizeof(WndClassEx)
+        wc.lpfnWndProc = self._proc
+        wc.hInstance = self.instance
+        wc.hCursor = user.LoadCursorW(None, ctypes.c_void_p(32512))   # IDC_ARROW
+        wc.lpszClassName = self.CLASS_NAME
+        if not user.RegisterClassExW(ctypes.byref(wc)) and ctypes.get_last_error() != 1410:
+            raise OSError(f"RegisterClassEx failed ({ctypes.get_last_error()})")   # 1410: exists
+
+    def error(self):
+        return ctypes.get_last_error()
+
+
+_native = None
+
+
+def native():
+    global _native
+    if _native is None:
+        _native = _Native()
+    return _native
+
+
+class ScreenStretch:
+    """Controller. `api` is the app's WinAPI object (kept for compatibility). Call from Tk's
+    thread only: the host window's messages are pumped by Tk's event loop."""
+
     FRAME_MS = 16
 
-    def __init__(self, root, api):
+    def __init__(self, root, api, on_fail=None):
         self.root, self.api = root, api
-        self.host = self.mag = None
+        self.on_fail = on_fail     # called (with the message) if a running stretch has to stop
+        self.hwnd = self.mag = None
         self.lib = None
         self.after_id = None
         self.rect = None           # (left, top, width, height) of the monitor
         self.factor = (1.0, 1.0)
         self.exclude = []
         self.error = ""
+        self._failed = 0
 
     @property
     def running(self):
-        return self.host is not None
+        return self.hwnd is not None
 
+    # ------------------------------------------------------------------ setup
     def _load(self):
         if self.lib is not None:
             return True
@@ -66,6 +152,12 @@ class ScreenStretch:
             self.error = f"Magnification API unavailable ({exc})."
             return False
 
+    def _root_of(self, tk_id):
+        try:
+            return native().user.GetAncestor(tk_id, GA_ROOT) or None
+        except (OSError, tk.TclError):
+            return None
+
     def start(self, rect, sx, sy, exclude_ids=()):
         """rect = (left, top, width, height) of the monitor to stretch. exclude_ids: Tk window
         ids (winfo_id) of windows that must not be stretched, like the crosshair overlay."""
@@ -73,85 +165,117 @@ class ScreenStretch:
         self.error = ""
         if not self._load():
             return False
-        user = self.api.user
-        left, top, width, height = rect
-        self.rect = rect
-        self.set_factor(sx, sy)
-        host = tk.Toplevel(self.root)
-        host.withdraw()
-        host.overrideredirect(True)
-        host.configure(bg="#000000")
-        host.attributes("-topmost", True)
-        host.geometry(f"{width}x{height}+{left}+{top}")
-        host.update_idletasks()
         try:
-            hwnd = user.GetAncestor(host.winfo_id(), 2)
-            style = user.GetWindowLongW(hwnd, -20)
-            user.SetWindowLongW(hwnd, -20, style | self.EX)
-            user.SetLayeredWindowAttributes(hwnd, 0, 255, 0x2)
-            host.deiconify()
-            host.update_idletasks()
-            user.SetWindowPos(hwnd, wintypes.HWND(-1), left, top, width, height, 0x0010)
-            user.CreateWindowExW.restype = wintypes.HWND
-            user.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
-                                             wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                             ctypes.c_int, wintypes.HWND, wintypes.HMENU,
-                                             wintypes.HINSTANCE, wintypes.LPVOID]
-            mag = user.CreateWindowExW(0, "Magnifier", "RayColorStretch", self.WS_CHILD | self.WS_VISIBLE,
-                                       0, 0, width, height, hwnd, None, None, None)
-        except (OSError, AttributeError) as exc:
-            host.destroy()
-            self.error = f"Could not create the stretch window ({exc})."
+            nat = native()
+        except OSError as exc:
+            self.error = f"Could not prepare the stretch window ({exc})."
             return False
+        user = nat.user
+        left, top, width, height = (int(v) for v in rect)
+        self.rect = (left, top, width, height)
+        self.factor = (clamp(sx, *STRETCH_RANGE) / 100.0, clamp(sy, *STRETCH_RANGE) / 100.0)
+
+        host = user.CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            nat.CLASS_NAME, "Ray Color stretch", WS_POPUP, left, top, width, height,
+            None, None, nat.instance, None)
+        if not host:
+            self.error = f"Windows would not create the stretch window (error {nat.error()})."
+            return False
+        if not user.SetLayeredWindowAttributes(host, 0, 255, LWA_ALPHA):
+            self.error = f"Could not make the stretch window layered (error {nat.error()})."
+            user.DestroyWindow(host)
+            return False
+        mag = user.CreateWindowExW(0, "Magnifier", "RayColorStretch", WS_CHILD | WS_VISIBLE,
+                                   0, 0, width, height, host, None, nat.instance, None)
         if not mag:
-            host.destroy()
-            self.error = "Windows would not create the magnifier window."
+            self.error = f"Windows would not create the magnifier (error {nat.error()})."
+            user.DestroyWindow(host)
             return False
-        self.host, self.mag, self.hwnd = host, mag, hwnd
-        self.exclude = [hwnd] + [user.GetAncestor(i, 2) for i in exclude_ids if i]
-        self._apply_filter()
-        self._apply_transform()
+        self.hwnd, self.mag = host, mag
+        self._failed = 0
+        self.exclude = [host] + [h for h in (self._root_of(i) for i in exclude_ids if i) if h]
+
+        # The host has no background brush, so until the magnifier paints it is invisible. If any
+        # call fails we tear it down at once, so a failure can never leave a blank overlay.
+        user.SetWindowPos(host, HWND_TOPMOST, left, top, width, height, SWP_NOACTIVATE)
+        user.ShowWindow(host, SW_SHOWNOACTIVATE)
+        problem = self._apply_filter() or self._apply_transform() or self._apply_source()
+        if problem:
+            self.error = problem
+            self.stop()
+            return False
         self._tick()
         return True
 
+    # ------------------------------------------------------------------ updates
     def set_factor(self, sx, sy):
         self.factor = (clamp(sx, *STRETCH_RANGE) / 100.0, clamp(sy, *STRETCH_RANGE) / 100.0)
         if self.running:
-            self._apply_transform()
+            problem = self._apply_transform() or self._apply_source()
+            if problem:
+                self._fail(problem)
 
     def source_rect(self):
         """The part of the screen that is shown: centred, 1/factor of the monitor size."""
         left, top, width, height = self.rect
-        sw, sh = int(round(width / self.factor[0])), int(round(height / self.factor[1]))
+        sw = max(1, int(round(width / self.factor[0])))
+        sh = max(1, int(round(height / self.factor[1])))
         return left + (width - sw) // 2, top + (height - sh) // 2, sw, sh
 
     def _apply_transform(self):
         transform = MagTransform()
         transform.matrix[0][0], transform.matrix[1][1], transform.matrix[2][2] = (
             self.factor[0], self.factor[1], 1.0)
-        self.lib.MagSetWindowTransform(self.mag, ctypes.byref(transform))
+        if not self.lib.MagSetWindowTransform(self.mag, ctypes.byref(transform)):
+            return f"Windows refused the stretch amount (error {native().error()})."
+        return ""
+
+    def _apply_source(self):
+        left, top, width, height = self.source_rect()
+        if not self.lib.MagSetWindowSource(self.mag, wintypes.RECT(left, top, left + width, top + height)):
+            return f"Windows could not read the screen (error {native().error()})."
+        return ""
 
     def _apply_filter(self):
         ids = (wintypes.HWND * max(1, len(self.exclude)))(*self.exclude)
-        self.lib.MagSetWindowFilterList(self.mag, 0, len(self.exclude), ids)  # MW_FILTERMODE_EXCLUDE
+        # MW_FILTERMODE_EXCLUDE = 0: these windows are left out of the picture
+        if not self.lib.MagSetWindowFilterList(self.mag, 0, len(self.exclude), ids):
+            return f"Windows refused the exclusion list (error {native().error()})."
+        return ""
 
     def refresh_exclusions(self, exclude_ids):
+        """Call when the crosshair overlay is created or destroyed."""
         if self.running:
-            self.exclude = [self.hwnd] + [self.api.user.GetAncestor(i, 2) for i in exclude_ids if i]
+            self.exclude = [self.hwnd] + [h for h in (self._root_of(i) for i in exclude_ids if i) if h]
             self._apply_filter()
 
     def _tick(self):
         if not self.running:
             return
-        left, top, width, height = self.source_rect()
-        rect = wintypes.RECT(left, top, left + width, top + height)
-        self.lib.MagSetWindowSource(self.mag, rect)
-        self.api.user.InvalidateRect(self.mag, None, False)
+        problem = self._apply_source()
+        if problem:
+            self._failed += 1
+            if self._failed >= MAX_FAILED_FRAMES:
+                self._fail(problem)
+                return
+        else:
+            self._failed = 0
+            native().user.InvalidateRect(self.mag, None, False)
         self.after_id = self.root.after(self.FRAME_MS, self._tick)
 
     def raise_host(self):
+        """Re-assert topmost, so a borderless game that also asks for topmost cannot cover us."""
         if self.running:
-            self.api.user.SetWindowPos(self.hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+            native().user.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+
+    # ------------------------------------------------------------------ teardown
+    def _fail(self, message):
+        self.error = message
+        self.stop()
+        if self.on_fail:
+            self.on_fail(message)
 
     def stop(self):
         if self.after_id:
@@ -160,9 +284,11 @@ class ScreenStretch:
             except tk.TclError:
                 pass
             self.after_id = None
-        if self.host is not None:
+        if self.hwnd is not None:
             try:
-                self.host.destroy()
-            except tk.TclError:
+                native().user.ShowWindow(self.hwnd, SW_HIDE)
+                native().user.DestroyWindow(self.hwnd)    # also destroys the magnifier child
+            except OSError:
                 pass
-        self.host = self.mag = None
+        self.hwnd = self.mag = None
+        self.exclude = []

@@ -1,6 +1,6 @@
 # Ray Color
 
-A Windows display studio: a click-through **crosshair overlay**, a safe **resolution switcher** and **gamma, vibrance and color controls**, wrapped in a custom-drawn dark interface with profiles, a command palette, calibration screens and an eye-care timer.
+A Windows display studio: a click-through **crosshair overlay**, a safe **resolution switcher** and **gamma, vibrance and color controls**, wrapped in a custom-drawn dark interface with profiles, a command palette and calibration screens.
 
 Python standard library only (`tkinter` + `ctypes`). No third-party packages at runtime.
 
@@ -9,6 +9,19 @@ Python standard library only (`tkinter` + `ctypes`). No third-party packages at 
 | Crosshair | Colors | Profiles |
 | --- | --- | --- |
 | ![Crosshair](docs/crosshair.png) | ![Colors](docs/colors.png) | ![Profiles](docs/profiles.png) |
+
+## What's new in 2.4
+
+- **New look, same colors.** Your original warm dark background and Crimson accent are still the defaults. The layout is new: big rounded cards, pill buttons, a wider sidebar whose active page is a gradient pill, larger titles and a tinted hero on Home. In Settings you can switch the background to a cooler **Midnight** and try the new **Aurora** accent.
+- **Sensitivity converter (Tools).** Enter your DPI, game and sensitivity: see your cm per 360° turn and the equivalent sensitivity in CS2, Valorant, Apex, Overwatch 2 and Call of Duty. Copy results in one click; the yaw box is editable for other games.
+- **Warm-up tests (Tools).** A 5-round reaction-time test and a 5-second click-speed test, with your personal bests saved.
+- **Playtime tracker (Games).** Counts how long each game from your game rules has been in front, stored only on your PC, with a reset button.
+- **Change the app icon.** Settings > App icon: eight built-in styles (they follow your accent), or your own .ico / .png. It updates the title bar, taskbar, tray and the in-app logo.
+- **New Boost page (Ctrl+Alt+B).** Real, reversible tweaks only: the High performance power plan, Windows Game Mode, and (opt in, off by default) a higher priority for games in your game rules. Plus live CPU and memory meters, and a list of the heaviest background apps with a polite Close button. Anything Boost changes is put back when you turn it off, quit, or restart after a crash. It will not raise FPS beyond what your hardware can do, and it never touches game memory. Games > Game rules can turn Boost on per game.
+- **Screen stretch fixed (black screen).** The stretch window is now a native Windows window built the way Microsoft's Magnification sample does it, instead of a Tk window that painted black over the picture. Every Windows call is checked: if anything fails, the stretch switches itself off and says why, instead of leaving a blank screen. This window and the crosshair stay sharp and on top of the stretch, so you can still use the sliders.
+- **Fixed:** the Display page's "Stretched scaling" switch was wired to the screen stretch because two methods shared a name. They are now separate.
+- **Fixed:** badges and switches beside a card title (for example the status pill on Display) were squeezed out of view.
+- **Simpler:** removed the 20-20-20 eye-care reminder and the comfort-only color presets (Eye Comfort, Reading, Paper). Home is tidier: no tips card, all hotkeys listed, and a Screen stretch quick action.
 
 ## What's new in 2.3
 
@@ -63,9 +76,9 @@ A ground-up redesign. The safe backend (recovery files, helper process, test-the
 - **Command palette (Ctrl+K):** type to jump to any page or run any action, preset, style or profile.
 - **Profiles:** save crosshair + colors + vibrance under a name, 4 starter profiles, apply one automatically at launch, cycle with Ctrl+Alt+P, and **share as a text code** (`RAY1-...`) that friends can import.
 - **Crosshair:** 11 shapes (new: Diamond, Chevron, Corners), 12 quick styles drawn as live tiles, a real HSV color picker with hex input, swatches and recent colors, outline color, preview scenes (dark, gray, bright, game-like) with 1x/2x/4x zoom, randomize.
-- **Colors:** 12 presets with live swatches, a before/after **live preview**, type-in slider values, and a **night schedule** that switches to a warm preset between two times and restores your colors afterwards.
+- **Colors:** presets with live swatches, a before/after **live preview**, type-in slider values, and a **night schedule** that switches to a warm preset between two times and restores your colors afterwards.
 - **Display:** detected-mode dropdown, refresh-rate chooser, favorite resolutions, stretch diagram, 10-second auto-revert dialog.
-- **Tools:** 7 full-screen test patterns (black level, white level, gradient banding, color bars, gamma check, geometry, dead pixels), **eye-care 20-20-20 reminders**, system info and a copy-diagnostics button.
+- **Tools:** 7 full-screen test patterns (black level, white level, gradient banding, color bars, gamma check, geometry, dead pixels), system info and a copy-diagnostics button.
 - **Settings:** close-to-tray choice, start with Windows, start hidden, export/import/reset settings.
 - **More hotkeys and tray actions:** brightness up/down, next profile, show/hide window; the tray menu can toggle the crosshair and reset colors.
 
@@ -104,9 +117,15 @@ The X button hides Ray Color to the tray (change it in Settings), so hotkeys, th
 ```
 ray_color.py          entry point
 raycolor/core.py      config, crosshair geometry, color math, profiles, every Windows call
+raycolor/stretch.py   screen stretch (Windows Magnification API)
+raycolor/boost.py     game boost, live load, heavy apps
+raycolor/icons.py     app icon styles and .ico writer
+raycolor/sensitivity.py  sensitivity converter maths
+raycolor/trainers.py  reaction and click-speed tests
+raycolor/stats.py     helpers for the tests and playtime
 raycolor/theme.py     design tokens, accents, animation engine, drawing helpers and icons
 raycolor/widgets.py   custom widgets (cards, buttons, sliders, color picker, dropdown, ...)
-raycolor/overlays.py  toasts, dialogs, command palette, break reminder, test patterns
+raycolor/overlays.py  toasts, dialogs, command palette, test patterns
 raycolor/pages.py     the seven pages
 raycolor/app.py       window shell, navigation and all actions
 tests/                unit tests (no screen needed)

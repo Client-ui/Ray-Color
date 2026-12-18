@@ -5,6 +5,7 @@ The Windows calls are replaced by small fakes, so these also run on any OS.
 """
 
 import ctypes
+import struct
 import sys
 import types
 import unittest
@@ -13,6 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import raycolor.core as rc  # noqa: E402
+core = rc
+merge_config = rc.merge_config
 
 try:
     from raycolor import theme  # needs tkinter
@@ -438,11 +441,9 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(rc.clock_text(425), "07:05")
 
     def test_config_repairs_bad_schedule(self):
-        auto = rc.merge_config({"automation": {"night_start": "99:99", "night_preset": "Default",
-                                               "break_minutes": 1}})["automation"]
+        auto = rc.merge_config({"automation": {"night_start": "99:99", "night_preset": "Default"}})["automation"]
         self.assertEqual(auto["night_start"], "22:00")
         self.assertEqual(auto["night_preset"], "Night")
-        self.assertEqual(auto["break_minutes"], 5)
 
 
 class NewConfigTests(unittest.TestCase):
@@ -451,7 +452,7 @@ class NewConfigTests(unittest.TestCase):
                                "ui": {"recent_colors": ["#abcdef", "nope", 5], "accent": "Nope"}})
         self.assertEqual(cfg["resolution"]["favorites"], [[1920, 1080]])
         self.assertEqual(cfg["ui"]["recent_colors"], ["#ABCDEF"])
-        self.assertEqual(cfg["ui"]["accent"], "Prism")
+        self.assertEqual(cfg["ui"]["accent"], "Crimson")
 
     def test_new_quick_styles_and_shapes_exist(self):
         for shape in ("Diamond", "Chevron", "Corners"):
@@ -515,3 +516,345 @@ class FeatureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScreenStretchTests(unittest.TestCase):
+    """The stretch controller against a fake Windows: no screen, no Magnification.dll."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not hasattr(ctypes, "WINFUNCTYPE"):          # non-Windows: only the type is needed
+            ctypes.WINFUNCTYPE = ctypes.CFUNCTYPE
+        try:
+            from raycolor import stretch
+        except ImportError:                             # no tkinter
+            raise unittest.SkipTest("tkinter not available")
+        cls.stretch = stretch
+
+    def make(self, source_ok=True):
+        from unittest import mock
+        stretch = self.stretch
+        user = mock.MagicMock()
+        user.CreateWindowExW.side_effect = [101, 202]   # host, then magnifier
+        user.GetAncestor.side_effect = lambda wid, _flag: wid
+        user.SetLayeredWindowAttributes.return_value = True
+        lib = mock.MagicMock()
+        lib.MagSetWindowFilterList.return_value = True
+        lib.MagSetWindowTransform.return_value = True
+        lib.MagSetWindowSource.return_value = source_ok
+        stretch._native = types.SimpleNamespace(user=user, instance=1, CLASS_NAME="x",
+                                                error=lambda: 5)
+        root = mock.MagicMock()
+        controller = stretch.ScreenStretch(root, mock.MagicMock())
+        controller.lib = lib
+        return controller, user, lib
+
+    def tearDown(self):
+        self.stretch._native = None
+
+    def test_source_is_the_centre_of_the_monitor(self):
+        controller, _user, _lib = self.make()
+        controller.rect = (0, 0, 1920, 1080)
+        controller.factor = (1.33, 1.0)
+        left, top, width, height = controller.source_rect()
+        self.assertEqual((top, height), (0, 1080))
+        self.assertEqual(left * 2 + width, 1920)        # centred
+        self.assertAlmostEqual(1920 / width, 1.33, places=2)
+
+    def test_start_shows_the_stretch_and_excludes_our_windows(self):
+        controller, user, lib = self.make()
+        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100, exclude_ids=(7,)))
+        self.assertTrue(controller.running)
+        listed = list(lib.MagSetWindowFilterList.call_args[0][3])
+        self.assertEqual(sorted(int(h) for h in listed), [7, 101])   # host and the excluded window
+        controller.stop()
+        user.DestroyWindow.assert_called_with(101)
+        self.assertFalse(controller.running)
+
+    def test_failure_never_leaves_an_overlay_behind(self):
+        controller, user, _lib = self.make(source_ok=False)
+        self.assertFalse(controller.start((0, 0, 1920, 1080), 133, 100))
+        self.assertFalse(controller.running)
+        self.assertIn("could not read the screen", controller.error)
+        user.DestroyWindow.assert_called_with(101)
+
+    def test_repeated_failed_frames_stop_the_stretch(self):
+        controller, user, lib = self.make()
+        problems = []
+        controller.on_fail = problems.append
+        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100))
+        lib.MagSetWindowSource.return_value = False
+        for _ in range(self.stretch.MAX_FAILED_FRAMES):
+            controller._tick()
+        self.assertFalse(controller.running)
+        self.assertEqual(len(problems), 1)
+
+
+class AppWiringTests(unittest.TestCase):
+    def test_screen_stretch_and_scaling_have_separate_methods(self):
+        source = (Path(__file__).resolve().parent.parent / "raycolor" / "app.py").read_text("utf-8")
+        self.assertEqual(source.count("def toggle_stretch("), 1)
+        self.assertEqual(source.count("def toggle_scaling("), 1)
+
+
+class IconTests(unittest.TestCase):
+    def test_built_in_icon_is_a_valid_ico(self):
+        import tempfile
+        from raycolor import icons
+        with tempfile.TemporaryDirectory() as folder:
+            path = icons.ensure_icon(folder, "Bolt", ("#FF5A5A", "#FF9A4A"))
+            data = path.read_bytes()
+            self.assertEqual(data[:4], b"\x00\x00\x01\x00")
+            self.assertEqual(struct.unpack("<H", data[4:6])[0], len(icons.SIZES))
+            self.assertEqual(icons.ensure_icon(folder, "Bolt", ("#FF5A5A", "#FF9A4A")), path)
+
+    def test_every_style_draws_something_in_the_middle(self):
+        from raycolor import icons
+        for name, (_a, _b, glyph) in icons.STYLES.items():
+            self.assertTrue(icons.in_tile(0, 0), name)
+            self.assertTrue(icons.in_glyph(glyph, 0.0, 0.0) or glyph in ("Ring",), name)
+        self.assertFalse(icons.in_tile(0.99, 0.99))            # the tile has rounded corners
+
+    def test_png_is_wrapped_and_bad_files_are_refused(self):
+        import tempfile
+        import zlib
+        from raycolor import icons
+
+        def png(width, height):
+            def chunk(kind, body):
+                return (struct.pack(">I", len(body)) + kind + body
+                        + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF))
+            raw = b"".join(b"\x00" + b"\xff\x00\x00\xff" * width for _ in range(height))
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+        self.assertEqual(icons.ico_from_png(png(32, 32))[:4], b"\x00\x00\x01\x00")
+        with self.assertRaises(ValueError):
+            icons.ico_from_png(png(300, 300))
+        with self.assertRaises(ValueError):
+            icons.ico_from_png(b"not a png at all, just text" * 3)
+        with tempfile.TemporaryDirectory() as folder:
+            good = Path(folder, "a.png")
+            good.write_bytes(png(16, 16))
+            bad = Path(folder, "b.txt")
+            bad.write_text("x")
+            self.assertIsNone(icons.custom_problem(str(good)))
+            self.assertIsNotNone(icons.custom_problem(str(bad)))
+            self.assertIsNotNone(icons.custom_problem(str(Path(folder, "missing.ico"))))
+
+
+class BoostTests(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        from raycolor import boost
+        self.boost = boost
+        self.log = []
+        self.state = {"plan": "381b4222-f694-41f0-9685-ff5bb260df2e", "mode": None, "high_ok": True}
+
+        def set_plan(guid):
+            if guid == boost.HIGH_PERFORMANCE and not self.state["high_ok"]:
+                return False
+            self.state["plan"] = guid
+            self.log.append(("plan", guid))
+            return True
+
+        def mode_set(value):
+            self.state["mode"] = value
+            self.log.append(("mode", value))
+            return True
+
+        patches = {"active_plan": lambda: self.state["plan"], "set_plan": set_plan,
+                   "make_plan": lambda: "aaaaaaaa-1111-2222-3333-444444444444",
+                   "delete_plan": lambda g: self.log.append(("delete", g)),
+                   "game_mode_get": lambda: self.state["mode"], "game_mode_set": mode_set}
+        self.patchers = [mock.patch.object(boost, name, fn) for name, fn in patches.items()]
+        for p in self.patchers:
+            p.start()
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        self.marker = Path(self.dir) / "marker.json"
+        self.engine = boost.GameBoost(self.marker)
+
+    def tearDown(self):
+        for p in self.patchers:
+            p.stop()
+
+    def test_start_applies_and_stop_restores_everything(self):
+        before = dict(self.state)
+        self.assertTrue(self.engine.start({"power_plan": True, "game_mode": True}))
+        self.assertEqual(self.state["plan"], self.boost.HIGH_PERFORMANCE)
+        self.assertEqual(self.state["mode"], 1)
+        self.assertTrue(self.marker.exists())
+        self.engine.stop()
+        self.assertEqual(self.state["plan"], before["plan"])
+        self.assertIsNone(self.state["mode"])
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(self.engine.active)
+
+    def test_a_hidden_plan_is_created_and_deleted_again(self):
+        self.state["high_ok"] = False
+        # making the plan works, and activating the new copy then succeeds
+        original_set = self.boost.set_plan
+        self.engine.start({"power_plan": True})
+        self.assertIn(("plan", "aaaaaaaa-1111-2222-3333-444444444444"), self.log)
+        self.engine.stop()
+        self.assertIn(("delete", "aaaaaaaa-1111-2222-3333-444444444444"), self.log)
+        self.assertEqual(self.state["plan"], "381b4222-f694-41f0-9685-ff5bb260df2e")
+        self.assertIsNotNone(original_set)
+
+    def test_nothing_chosen_changes_nothing(self):
+        self.assertFalse(self.engine.start({}))
+        self.assertEqual(self.log, [])
+
+    def test_a_crash_is_repaired_on_the_next_launch(self):
+        self.engine.start({"power_plan": True, "game_mode": True})
+        crashed = self.boost.GameBoost(self.marker)       # a new process finds the marker
+        self.assertTrue(crashed.recover())
+        self.assertEqual(self.state["plan"], "381b4222-f694-41f0-9685-ff5bb260df2e")
+        self.assertIsNone(self.state["mode"])
+        self.assertFalse(crashed.recover())               # and only once
+
+    def test_tasklist_parsing_and_protection(self):
+        text = ('"chrome.exe","100","Console","1","210,512 K"\n'
+                '"chrome.exe","101","Console","1","80,000 K"\n'
+                '"svchost.exe","4","Services","0","9,000 K"\n'
+                '"EasyAntiCheat.exe","7","Console","1","20,000 K"\n'
+                '"discord.exe","9","Console","1","150,000 K"\n')
+        rows = self.boost.parse_tasklist(text)
+        self.assertEqual(rows[0], ("chrome.exe", 100, "Console", 210512))
+        from unittest import mock
+        with mock.patch.object(self.boost, "run", return_value=(0, text)):
+            apps = self.boost.heavy_apps(5)
+        self.assertEqual([a[0] for a in apps], ["chrome.exe", "discord.exe"])
+        self.assertEqual(apps[0][1], 2)                   # two chrome processes grouped
+        self.assertTrue(self.boost.is_protected("explorer.exe"))
+        self.assertFalse(self.boost.close_app("explorer.exe")[0])
+        self.assertFalse(self.boost.close_app("bad name; calc.exe")[0])
+
+
+class AppearanceConfigTests(unittest.TestCase):
+    def test_defaults_keep_the_original_look(self):
+        cfg = merge_config({})
+        self.assertEqual((cfg["ui"]["accent"], cfg["ui"]["surface"]), ("Crimson", "Classic"))
+        self.assertFalse(cfg["boost"]["priority"])         # the one that touches games is opt-in
+
+    def test_bad_values_fall_back(self):
+        cfg = merge_config({"ui": {"surface": "Neon", "icon": "x" * 90}, "boost": {"priority": "yes"}})
+        self.assertEqual(cfg["ui"]["surface"], "Classic")
+        self.assertEqual(cfg["ui"]["icon"], "Crosshair")
+        self.assertFalse(cfg["boost"]["priority"])
+
+    def test_rules_remember_boost(self):
+        rule = core.clean_rule({"exe": "cs2.exe", "profile": "", "boost": True})
+        self.assertTrue(rule["boost"])
+        self.assertFalse(core.clean_rule({"exe": "cs2.exe", "profile": ""})["boost"])
+
+
+class SensitivityTests(unittest.TestCase):
+    def setUp(self):
+        from raycolor import sensitivity
+        self.s = sensitivity
+
+    def test_known_values(self):
+        # 800 DPI at CS sensitivity 1.0 is about 52 cm per turn, a figure players know well
+        self.assertAlmostEqual(self.s.cm_per_360(800, 1.0, 0.022), 51.95, places=1)
+        # and the same turn in Valorant is about 0.314
+        valorant = dict(self.s.convert(800, 1.0, 0.022))["Valorant"]
+        self.assertAlmostEqual(valorant, 0.3143, places=3)
+
+    def test_round_trip_keeps_the_distance(self):
+        cm = self.s.cm_per_360(1600, 0.45, 0.07)
+        back = self.s.sens_for(cm, 1600, 0.07)
+        self.assertAlmostEqual(back, 0.45, places=6)
+
+    def test_impossible_input_gives_nothing(self):
+        for dpi, sens, yaw in ((0, 1, 0.022), (800, 0, 0.022), (800, 1, 0), (float("nan"), 1, 0.022),
+                               (800, float("inf"), 0.022), (True, 1, 0.022)):
+            self.assertIsNone(self.s.cm_per_360(dpi, sens, yaw))
+        self.assertEqual(self.s.convert(0, 1, 0.022), [])
+
+    def test_typed_numbers(self):
+        self.assertEqual(self.s.parse_number(" 1,5 "), 1.5)
+        self.assertIsNone(self.s.parse_number("abc"))
+        self.assertIsNone(self.s.parse_number("nan"))
+        self.assertEqual(self.s.format_sens(0.314285), "0.3143")
+
+    def test_saved_values_are_clamped(self):
+        cfg = merge_config({"sensitivity": {"dpi": 5, "sens": -3, "yaw": 99, "game": "x" * 90}})["sensitivity"]
+        self.assertEqual((cfg["dpi"], cfg["yaw"]), (100, 1.0))
+        self.assertGreater(cfg["sens"], 0)
+        self.assertEqual(cfg["game"], "Counter-Strike 2 / CS:GO")
+
+
+class StatsTests(unittest.TestCase):
+    def setUp(self):
+        from raycolor import stats
+        self.stats = stats
+
+    def test_reaction_summary_and_records(self):
+        self.assertEqual(self.stats.summarize([250, 300, 210, 280, 260]), (260, 210))
+        self.assertEqual(self.stats.summarize([]), (None, None))
+        self.assertEqual(self.stats.summarize([float("nan"), -5]), (None, None))
+        self.assertEqual(self.stats.better_reaction(0, 240), 240)       # first result is a record
+        self.assertEqual(self.stats.better_reaction(210, 240), 210)     # lower is better
+        self.assertEqual(self.stats.better_cps(6.5, 7.2), 7.2)
+
+    def test_click_speed(self):
+        self.assertEqual(self.stats.clicks_per_second(35, 5.0), 7.0)
+        self.assertEqual(self.stats.clicks_per_second(10, 0), 0.0)
+
+    def test_playtime_only_counts_allowed_games_and_is_capped(self):
+        table = {}
+        self.assertFalse(self.stats.add_playtime(table, "chrome.exe", 2, {"cs2.exe"}))
+        self.assertTrue(self.stats.add_playtime(table, "cs2.exe", 2, {"cs2.exe"}))
+        self.assertTrue(self.stats.add_playtime(table, "cs2.exe", 2, {"cs2.exe"}))
+        self.assertEqual(table, {"cs2.exe": 4})
+        for number in range(100):
+            self.stats.add_playtime(table, f"g{number}.exe", 2, {f"g{number}.exe" for number in range(100)})
+        self.assertLessEqual(len(table), self.stats.MAX_TRACKED)
+
+    def test_duration_text(self):
+        self.assertEqual(self.stats.format_duration(20), "under 1 min")
+        self.assertEqual(self.stats.format_duration(45 * 60), "45 min")
+        self.assertEqual(self.stats.format_duration(3 * 3600 + 20 * 60), "3 h 20 min")
+        self.assertEqual(self.stats.format_duration(2 * 3600), "2 h")
+
+    def test_saved_playtime_and_records_are_validated(self):
+        cfg = merge_config({"playtime": {"cs2.exe": 7200, "bad name": 5, "x.exe": -1, "y.exe": "no"},
+                            "trainer": {"reaction_best": 99999, "cps_best": -3}})
+        self.assertEqual(cfg["playtime"], {"cs2.exe": 7200})
+        self.assertEqual(cfg["trainer"]["reaction_best"], 5000)
+        self.assertEqual(cfg["trainer"]["cps_best"], 0)
+        self.assertEqual(merge_config({})["playtime"], {})
+
+
+class TrainerWindowTests(unittest.TestCase):
+    """Drive the real window with a fake clock: no display needed if tkinter cannot open one."""
+
+    def test_reaction_flow_records_a_best(self):
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+        except Exception:
+            self.skipTest("no display")
+        from unittest import mock
+        from raycolor import trainers, theme
+        theme.init_scale(root, 100)
+        theme.init_fonts(root)
+        app = mock.MagicMock()
+        app.root = root
+        app.config = {"trainer": {"reaction_best": 0, "cps_best": 0.0}}
+        clock = [100.0]
+        with mock.patch.object(trainers.time, "perf_counter", lambda: clock[0]), \
+                mock.patch.object(trainers.random, "uniform", lambda a, b: 1):
+            window = trainers.TrainerWindow(app, "reaction")
+            for ms in (300, 250, 280, 260, 270):
+                window.click()                      # start round
+                self.assertEqual(window.state, "wait")
+                window._reaction_go()               # green appears
+                clock[0] += ms / 1000
+                window.click()
+            self.assertEqual(window.state, "done")
+            self.assertEqual(app.config["trainer"]["reaction_best"], 250)
+            window.destroy()
+        root.destroy()

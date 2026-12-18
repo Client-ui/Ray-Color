@@ -9,16 +9,19 @@ import time
 import tkinter as tk
 from tkinter import filedialog
 
-from . import core, theme
+from . import core, icons, theme
+from .boost import GameBoost, LoadMeter, close_app, heavy_apps
 from .core import (APP_NAME, APP_VERSION, BUILTIN_PROFILES, COLOR_DEFAULTS, COLOR_PRESETS,
-                   CONFIG_PATH, CROSS_PRESETS, DISPLAY_MARKER_PATH, RECOVERY_PATH, SHAPES,
+                   BOOST_MARKER_PATH, CONFIG_PATH, CROSS_PRESETS, DISPLAY_MARKER_PATH, ICON_DIR, RECOVERY_PATH, SHAPES,
                    VIBRANCE_RECOVERY_PATH, ScalingControl, VibranceControl, build_ramp,
                    clamp, clean_profile, effective_scale, scale_crosshair, clock_text, decode_profile, encode_profile, in_window,
                    linear_ramp, merge_config, parse_clock, percent_from_level,
                    profile_from_config, read_json, resource_path, valid_profile_name,
                    valid_ramp, write_json)
-from .overlays import (BreakWindow, CommandPalette, Dialog, EyeDropper, TestPattern, Toast, PATTERNS)
+from .overlays import (CommandPalette, Dialog, EyeDropper, TestPattern, Toast, PATTERNS)
 from .stretch import ScreenStretch
+from .stats import add_playtime
+from .trainers import TrainerWindow
 from .theme import (T, animate, draw_icon, draw_logo, ease_back, font, gradient_h, gradient_v,
                     init_fonts, init_scale,
                     mix, px, rrect, set_accent, set_animations)
@@ -32,7 +35,7 @@ class NavItem(tk.Canvas):
     """Sidebar entry: icon, label, animated active pill and an optional status dot."""
 
     def __init__(self, parent, name, icon, command, shortcut):
-        super().__init__(parent, height=px(46), bg=parent["bg"], highlightthickness=0, bd=0,
+        super().__init__(parent, height=px(50), bg=parent["bg"], highlightthickness=0, bd=0,
                          cursor="hand2", takefocus=1)
         self.name, self.icon, self.command, self.shortcut = name, icon, command, shortcut
         self.active, self.hot, self.dot, self.focused = 0.0, 0.0, None, False
@@ -67,27 +70,23 @@ class NavItem(tk.Canvas):
 
     def redraw(self):
         self.delete("all")
-        w, h = max(self.winfo_width(), 20), px(42)
+        w, h = max(self.winfo_width(), 20), px(46)
         a, hot = self.active, self.hot
-        if a > 0.01 or hot > 0.01:
-            fill = mix(mix(T.SIDEBAR, T.SURFACE, hot), T.ACCENT_SOFT, a)
-            if a > 0.3:
-                gradient_h(self, px(2), 1, w - px(2), h - 1, mix(T.SIDEBAR, T.A1, 0.26 * a),
-                           mix(T.SIDEBAR, T.A2, 0.06 * a), r=px(10), step=3)
-            else:
-                rrect(self, px(2), 1, w - px(2), h - 1, px(10), fill=fill, outline="")
-        if a > 0.05:
-            bar = px(22) * a
-            rrect(self, px(2), h / 2 - bar / 2, px(5.5), h / 2 + bar / 2, px(1.7), fill=T.A2,
-                  outline="")
+        # active page: a solid accent-gradient pill with dark text; hover: a soft pill
+        if hot > 0.01 and a < 0.5:
+            rrect(self, px(2), 2, w - px(2), h - 2, (h - 4) / 2,
+                  fill=mix(T.SIDEBAR, T.SURFACE2, hot), outline="")
+        if a > 0.02:
+            gradient_h(self, px(2), 2, w - px(2), h - 2, mix(T.SIDEBAR, T.A1, a),
+                       mix(T.SIDEBAR, T.A2, a), r=(h - 4) / 2, step=3)
         if self.focused:
-            rrect(self, px(2), 1, w - px(2), h - 1, px(10), fill="", outline=T.A1, width=2)
-        color = mix(mix(T.DIM, T.MUTED, hot), T.TEXT, a)
-        draw_icon(self, self.icon, px(26), h / 2, px(8.5), mix(color, T.A2, a * 0.7))
-        self.create_text(px(48), h / 2 + 0.5, text=self.name, anchor="w", fill=color,
-                         font=font(10, a > 0.5))
+            rrect(self, px(2), 2, w - px(2), h - 2, (h - 4) / 2, fill="", outline=T.A1, width=2)
+        color = mix(mix(T.DIM, T.TEXT, hot), T.ON, a)
+        draw_icon(self, self.icon, px(30), h / 2, px(8.5), color)
+        self.create_text(px(54), h / 2 + 0.5, text=self.name, anchor="w", fill=color,
+                         font=font(11, True))
         if self.dot:
-            self.create_oval(w - px(22), h / 2 - px(4), w - px(14), h / 2 + px(4), fill=self.dot,
+            self.create_oval(w - px(26), h / 2 - px(4), w - px(18), h / 2 + px(4), fill=self.dot,
                              outline="")
 
 
@@ -95,11 +94,11 @@ class RayColorApp:
     HOTKEYS = {1: (ord("X"), "Ctrl+Alt+X"), 2: (ord("R"), "Ctrl+Alt+R"),
                3: (ord("N"), "Ctrl+Alt+N"), 4: (ord("P"), "Ctrl+Alt+P"),
                5: (0x21, "Ctrl+Alt+PgUp"), 6: (0x22, "Ctrl+Alt+PgDn"), 7: (ord("H"), "Ctrl+Alt+H"),
-               8: (ord("S"), "Ctrl+Alt+S")}
+               8: (ord("S"), "Ctrl+Alt+S"), 9: (ord("B"), "Ctrl+Alt+B")}
     HOTKEY_HELP = (
         ("Ctrl+Alt+X", "Toggle the crosshair"), ("Ctrl+Alt+R", "Reset display colors"),
         ("Ctrl+Alt+N", "Back to native resolution"), ("Ctrl+Alt+P", "Next profile"),
-        ("Ctrl+Alt+PgUp / PgDn", "Brightness up / down"), ("Ctrl+Alt+H", "Show or hide this window"), ("Ctrl+Alt+S", "Toggle screen stretch"),
+        ("Ctrl+Alt+PgUp / PgDn", "Brightness up / down"), ("Ctrl+Alt+H", "Show or hide this window"), ("Ctrl+Alt+S", "Toggle screen stretch"), ("Ctrl+Alt+B", "Toggle game boost"),
         ("Ctrl+K", "Search commands (in this window)"), ("F8", "Toggle the crosshair (in this window)"))
 
     def __init__(self, root, api, start_hidden=False):
@@ -107,7 +106,7 @@ class RayColorApp:
         self.config = merge_config(read_json(CONFIG_PATH))
         init_scale(root, self.config["ui"]["zoom"])
         init_fonts(root)
-        set_accent(self.config["ui"]["accent"])
+        set_accent(self.config["ui"]["accent"], self.config["ui"]["surface"])
         self.overlay = self.overlay_canvas = None
         self.crosshair_on = False
         self.resolution_changed = self.colors_changed = self.vibrance_changed = False
@@ -121,12 +120,16 @@ class RayColorApp:
         self.pages, self.current = {}, None
         self.status_level = "info"
         self.night_active, self.night_snapshot = False, None
-        self.break_due, self.break_window = None, None
         self.recovered = False
         self.test_window = None
-        self.stretch = ScreenStretch(root, api)
+        self.stretch = ScreenStretch(root, api, on_fail=self._stretch_failed)
         self.rule_active = None
         self._image_cache = {}
+        self.boost = GameBoost(BOOST_MARKER_PATH)
+        self.boost_by_rule = False
+        self.load_meter = LoadMeter()
+        self.boost_recovered = self.boost.recover()   # undo a boost left on by a crash
+        theme.LOGO["style"] = self.config["ui"]["icon"] if self.config["ui"]["icon"] in icons.STYLES else "Crosshair"
 
         self._apply_animation_pref()
         self._load_original_ramp()
@@ -134,7 +137,6 @@ class RayColorApp:
         self.toast_box = Toast(root)
         self.palette = CommandPalette(self)
         self._build_shell()
-        self._schedule_breaks()
 
         failed = api.start_hotkeys(self.HOTKEYS, self.events)
         root.bind("<F8>", lambda _e: self.toggle_crosshair())
@@ -148,6 +150,8 @@ class RayColorApp:
             self.status("Hotkey already used by another app: " + ", ".join(failed), "warn")
         if self.recovered:
             self.status("Restored display colors left over from the previous session.", "ok")
+        if self.boost_recovered:
+            self.status("Put your power plan and Game Mode back after an unexpected exit.", "ok")
         launch = self.config["ui"]["default_profile"]
         if launch and launch in self.profile_names():
             self.apply_profile(launch, quiet=True)
@@ -157,7 +161,7 @@ class RayColorApp:
         if self.config["crosshair"]["enabled"]:
             self.toggle_crosshair()
         self.tray_ok = api.create_tray(
-            str(resource_path("ray_color.ico")), APP_NAME,
+            self.icon_file(), APP_NAME,
             lambda: self.events.put(10), lambda: self.events.put(11),
             [("Toggle crosshair", lambda: self.events.put(1)),
              ("Reset display colors", lambda: self.events.put(2))])
@@ -218,53 +222,43 @@ class RayColorApp:
         root = self.root
         root.title(APP_NAME)
         root.configure(bg=T.BG)
-        try:
-            root.iconbitmap(default=str(resource_path("ray_color.ico")))
-        except tk.TclError:
-            pass
+        self._apply_window_icon()
         if not getattr(self, "sized", False):
             screen_w, screen_h = self.api.screen_size()
-            width, height = min(px(1120), screen_w - 40), min(px(780), screen_h - 90)
+            width, height = min(px(1280), screen_w - 40), min(px(840), screen_h - 90)
             root.geometry(f"{width}x{height}")
             root.minsize(min(px(920), width), min(px(560), height))
             self.sized = True
         self.shell = shell = tk.Frame(root, bg=T.BG)
         shell.pack(fill="both", expand=True)
 
-        side = tk.Frame(shell, bg=T.SIDEBAR, width=px(236))
+        side = tk.Frame(shell, bg=T.SIDEBAR, width=px(268))
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
-        glow = tk.Canvas(side, bg=T.SIDEBAR, height=px(4), highlightthickness=0, bd=0)
-        glow.pack(fill="x")
-        glow.bind("<Configure>", lambda e, c=glow: (
-            c.delete("all"), gradient_h(c, 0, 0, e.width, px(4), T.A1, T.A2, step=4)))
-        divider_line = tk.Canvas(shell, bg=T.SIDEBAR, width=2, highlightthickness=0, bd=0)
-        divider_line.pack(side="left", fill="y")
-        divider_line.bind("<Configure>", lambda e, c=divider_line: (
-            c.delete("all"), gradient_v(c, 0, 0, 2, e.height, T.A1, T.HAIR, step=6)))
+        tk.Frame(shell, bg=T.HAIR, width=1).pack(side="left", fill="y")
         brand = tk.Frame(side, bg=T.SIDEBAR)
-        brand.pack(fill="x", padx=px(18), pady=(px(22), px(18)))
-        logo = tk.Canvas(brand, width=px(40), height=px(40), bg=T.SIDEBAR, highlightthickness=0)
+        brand.pack(fill="x", padx=px(20), pady=(px(30), px(24)))
+        logo = tk.Canvas(brand, width=px(48), height=px(48), bg=T.SIDEBAR, highlightthickness=0)
         logo.pack(side="left")
-        draw_logo(logo, px(20), px(20), px(38))
+        draw_logo(logo, px(24), px(24), px(46))
         words = tk.Frame(brand, bg=T.SIDEBAR)
         words.pack(side="left", padx=px(12))
-        label(words, "Ray Color", 14, T.TEXT, True).pack(fill="x")
+        label(words, "Ray Color", 17, T.TEXT, True).pack(fill="x")
         label(words, "Display studio", 9, T.DIM).pack(fill="x")
 
         self.nav = {}
         nav_box = tk.Frame(side, bg=T.SIDEBAR)
-        nav_box.pack(fill="x", padx=px(10))
+        nav_box.pack(fill="x", padx=px(14))
         icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors",
-                 "Display": "display", "Games": "bolt", "Profiles": "profiles",
+                 "Display": "display", "Games": "bolt", "Boost": "gauge", "Profiles": "profiles",
                  "Tools": "tools", "Settings": "settings"}
         sections = {"Crosshair": "CUSTOMIZE", "Tools": "SYSTEM"}
         for number, name in enumerate(PAGE_ORDER, 1):
             if name in sections:
                 label(nav_box, sections[name], 8, T.DIM, True).pack(
-                    fill="x", padx=px(10), pady=(px(14), px(4)))
+                    fill="x", padx=px(16), pady=(px(20), px(6)))
             item = NavItem(nav_box, name, icons[name], lambda n=name: self.go(n), f"Ctrl+{number}")
-            item.pack(fill="x", pady=1)
+            item.pack(fill="x", pady=2)
             self.nav[name] = item
 
         bottom = tk.Frame(side, bg=T.SIDEBAR)
@@ -273,7 +267,7 @@ class RayColorApp:
             fill="x", padx=px(4), pady=(px(10), 0))
         Button(bottom, "Reset everything", self.reset_all, kind="secondary", icon="reset",
                small=True).pack(fill="x", pady=(px(8), 0))
-        quick = Card(bottom, pad=14, radius=13)
+        quick = Card(bottom, pad=16, radius=22)
         quick.pack(fill="x")
         row = tk.Frame(quick.body, bg=T.SURFACE)
         row.pack(fill="x")
@@ -289,15 +283,11 @@ class RayColorApp:
         main = tk.Frame(shell, bg=T.BG)
         main.pack(side="left", fill="both", expand=True)
         top = tk.Frame(main, bg=T.BG)
-        top.pack(fill="x", padx=px(30), pady=(px(22), px(8)))
+        top.pack(fill="x", padx=px(34), pady=(px(30), px(10)))
         titles = tk.Frame(top, bg=T.BG)
-        titles.pack(side="left")
-        self.title_label = label(titles, "", 24, T.TEXT, True)
+        self.title_label = label(titles, "", 32, T.TEXT, True)
         self.title_label.pack(fill="x")
-        bar = tk.Canvas(titles, bg=T.BG, height=px(4), width=px(46), highlightthickness=0, bd=0)
-        bar.pack(anchor="w", pady=(px(2), px(4)))
-        gradient_h(bar, 0, 0, px(46), px(4), T.A1, T.A2, r=px(2), step=2)
-        self.subtitle_label = label(titles, "", 10, T.MUTED)
+        self.subtitle_label = label(titles, "", 11, T.MUTED)
         self.subtitle_label.pack(fill="x")
         quit_button = Button(top, "", self.quit_app, kind="ghost", icon="power", small=True,
                              tip="Quit and undo every change")
@@ -306,6 +296,7 @@ class RayColorApp:
                small=True).pack(side="right", padx=px(4))
         self.header_badge = Badge(top, "")
         self.header_badge.pack(side="right", padx=px(10))
+        titles.pack(side="left", fill="x", expand=True)
 
         footer = tk.Frame(main, bg=T.SIDEBAR)
         footer.pack(side="bottom", fill="x")
@@ -424,6 +415,8 @@ class RayColorApp:
     def set_accent(self, name):
         self.config["ui"]["accent"] = name
         set_accent(name)
+        self._apply_window_icon()           # styles that follow the accent change color too
+        self.api.set_tray_icon(self.icon_file())
         self.schedule_save()
         self.rebuild("Settings")
 
@@ -447,7 +440,8 @@ class RayColorApp:
     def commands(self):
         items = []
         icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors", "Display": "display",
-                 "Games": "bolt", "Profiles": "profiles", "Tools": "tools", "Settings": "settings"}
+                 "Games": "bolt", "Boost": "gauge", "Profiles": "profiles", "Tools": "tools",
+                 "Settings": "settings"}
         for name in PAGE_ORDER:
             items.append((f"Go to {name}", "Page", icons[name], lambda n=name: self.go(n)))
         items += [
@@ -458,8 +452,10 @@ class RayColorApp:
             ("Reset display colors", "Colors", "reset", self.reset_colors),
             ("Reset everything", "Panic", "reset", self.reset_all),
             ("Revert to native resolution", "Display", "display", self.revert_resolution),
-            ("Take an eye break now", "Eye care", "eye", self.break_now),
             ("Toggle screen stretch", "Games", "bolt", self.toggle_stretch),
+            ("Toggle game boost", "Boost", "gauge", self.toggle_boost),
+            ("Reaction time test", "Tools", "bolt", lambda: self.open_trainer("reaction")),
+            ("Click speed test", "Tools", "bolt", lambda: self.open_trainer("cps")),
             ("Pick a color from the screen", "Crosshair", "eye", self.pick_screen_color),
             ("Use an image as the crosshair", "Crosshair", "folder", self.choose_crosshair_image),
             ("Hide to tray", "Window", "power", self.hide_window),
@@ -489,6 +485,7 @@ class RayColorApp:
             self.overlay.deiconify()
             self.overlay.update_idletasks()
             ok = self._style_overlay()
+            self.stretch.refresh_exclusions(self._overlay_ids())
             self.api.focus_window(previous)
             if not ok:
                 self.status("Windows would not make the crosshair click-through. See "
@@ -654,6 +651,8 @@ class RayColorApp:
                 self._style_overlay()
             else:
                 self.api.keep_on_top(wid)
+        if self.stretch.running:
+            self._stretch_front()
         self.root.after(1000, self._keep_overlay)
 
     def locate_crosshair(self):
@@ -798,7 +797,7 @@ class RayColorApp:
         enabled = self.config["crosshair"]["enabled"]
         self.config = merge_config(data)
         self.config["crosshair"]["enabled"] = enabled
-        set_accent(self.config["ui"]["accent"])
+        set_accent(self.config["ui"]["accent"], self.config["ui"]["surface"])
         self.save()
         self.apply_colors()
         self.apply_vibrance()
@@ -818,7 +817,7 @@ class RayColorApp:
         enabled = self.crosshair_on
         self.config = merge_config(None)
         self.config["crosshair"]["enabled"] = enabled
-        set_accent(self.config["ui"]["accent"])
+        set_accent(self.config["ui"]["accent"], self.config["ui"]["surface"])
         self._apply_animation_pref()
         self.save()
         self.draw_overlay()
@@ -947,7 +946,7 @@ class RayColorApp:
         self.root.after(500, self._restore_scaling)
         self.root.after(700, self.refresh_modes)
 
-    def toggle_stretch(self, want):
+    def toggle_scaling(self, want):
         self.config["_stretch_wanted"] = want
         target = ScalingControl.STRETCHED if want else self.api.scaling.restore_target()
         ok, message = self.api.scaling.apply(target)
@@ -1254,7 +1253,25 @@ class RayColorApp:
         return left, top, width, height
 
     def _overlay_ids(self):
-        return [self.overlay_canvas.winfo_id()] if self.overlay is not None else []
+        """Windows that must stay sharp: the crosshair and this app. They are left out of the
+        stretched picture and kept above it, so the controls here stay where they look."""
+        ids = [self.root.winfo_id()]
+        if self.overlay is not None:
+            ids.append(self.overlay_canvas.winfo_id())
+        return ids
+
+    def _stretch_front(self):
+        """Stack order while stretching: stretch picture, then this app, then the crosshair."""
+        self.stretch.raise_host()
+        self.api.keep_on_top(self.root.winfo_id())
+        if self.crosshair_on and self.overlay is not None:
+            self.api.keep_on_top(self.overlay_canvas.winfo_id())
+
+    def _stretch_failed(self, message):
+        self.config["stretch"]["enabled"] = False
+        self.api.drop_topmost(self.root.winfo_id())
+        self.status(f"Screen stretch stopped: {message}", "warn", toast=True)
+        self.emit("stretch")
 
     def toggle_stretch(self, force=None):
         want = (not self.stretch.running) if force is None else force
@@ -1265,11 +1282,11 @@ class RayColorApp:
                 self.status(self.stretch.error or "Screen stretch could not start.", "warn", toast=True)
             else:
                 cfg["enabled"] = True
-                if self.crosshair_on:
-                    self.api.keep_on_top(self.overlay_canvas.winfo_id())
+                self._stretch_front()
                 self.status(f"Screen stretch on: {cfg['x']}% wide, {cfg['y']}% tall.", "ok", toast=True)
         else:
             self.stretch.stop()
+            self.api.drop_topmost(self.root.winfo_id())
             self.config["stretch"]["enabled"] = False
             if force is None:
                 self.status("Screen stretch off.", "info", toast=True)
@@ -1300,8 +1317,8 @@ class RayColorApp:
         self.emit("stretch", animate=True)
 
     # ------------------------------------------------------------ game rules
-    def add_rule(self, exe, profile, stretch):
-        rule = core.clean_rule({"exe": exe, "profile": profile, "stretch": stretch})
+    def add_rule(self, exe, profile, stretch, boost=False):
+        rule = core.clean_rule({"exe": exe, "profile": profile, "stretch": stretch, "boost": boost})
         if rule is None:
             self.status("Enter the program name like cs2.exe (letters, numbers and .exe).", "warn", toast=True)
             return False
@@ -1330,6 +1347,142 @@ class RayColorApp:
             self.show_window()
         self.hide_window()
         self.root.after(seconds * 1000, grab)
+
+    # ------------------------------------------------------------ appearance: icon and background
+    def icon_file(self):
+        """Path of the .ico for the current icon choice (drawn the first time it is used)."""
+        ui = self.config["ui"]
+        try:
+            if ui["icon"] == "Custom" and not icons.custom_problem(ui["icon_path"]):
+                return str(icons.custom_ico(ICON_DIR, ui["icon_path"]))
+            name = ui["icon"] if ui["icon"] in icons.STYLES else "Crosshair"
+            return str(icons.ensure_icon(ICON_DIR, name, (T.A1, T.A2)))
+        except OSError:
+            return str(resource_path("ray_color.ico"))
+
+    def _apply_window_icon(self):
+        try:
+            self.root.iconbitmap(default=self.icon_file())
+        except tk.TclError:
+            try:
+                self.root.iconbitmap(default=str(resource_path("ray_color.ico")))
+            except tk.TclError:
+                pass
+
+    def set_icon_style(self, name):
+        if name not in icons.STYLES:
+            return
+        ui = self.config["ui"]
+        ui["icon"], ui["icon_path"] = name, ""
+        theme.LOGO["style"] = name
+        self._icon_changed()
+        self.status(f"App icon: {name}.", "ok", toast=True)
+
+    def choose_custom_icon(self):
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Choose an app icon",
+            filetypes=[("Icon or PNG image", "*.ico *.png")])
+        if not path:
+            return
+        problem = icons.custom_problem(path)
+        if problem:
+            self.status(problem, "warn", toast=True)
+            return
+        ui = self.config["ui"]
+        ui["icon"], ui["icon_path"] = "Custom", path
+        self._icon_changed()
+        self.status("Custom app icon set.", "ok", toast=True)
+
+    def _icon_changed(self):
+        self._apply_window_icon()
+        if not self.api.set_tray_icon(self.icon_file()):
+            self.log("Could not update the tray icon; it will change at the next start.", "warn")
+        self.schedule_save()
+        self.rebuild("Settings")
+
+    def set_surface(self, name):
+        if name not in core.SURFACE_NAMES:
+            return
+        self.config["ui"]["surface"] = name
+        set_accent(self.config["ui"]["accent"], name)
+        self.schedule_save()
+        self.rebuild("Settings")
+
+    # ------------------------------------------------------------ game boost
+    def boost_options(self):
+        cfg = self.config["boost"]
+        return {key: cfg[key] for key in ("power_plan", "game_mode", "priority")}
+
+    def toggle_boost(self, want=None, quiet=False):
+        """Turn the game boost on or off. Safe to call with the current state."""
+        want = (not self.boost.active) if want is None else bool(want)
+        if want:
+            if any(self.boost_options().values()) is False:
+                self.status("Pick at least one boost option first.", "warn", toast=True)
+                self.emit("boost")
+                return
+            self.boost.start(self.boost_options())
+            self.config["boost"]["enabled"] = self.boost.active
+            if not quiet:
+                if self.boost.problems:
+                    self.status(" ".join(self.boost.problems), "warn", toast=True)
+                else:
+                    self.status("Game boost on. Everything is undone when you turn it off or quit.",
+                                "ok", toast=True)
+        else:
+            self.boost_by_rule = False
+            self.boost.stop()
+            self.config["boost"]["enabled"] = False
+            if not quiet:
+                self.status("Game boost off. Your settings are back as they were.", "ok", toast=True)
+        self.schedule_save()
+        self.emit("boost")
+
+    def set_boost_option(self, key, value):
+        self.config["boost"][key] = bool(value)
+        self.schedule_save()
+        if self.boost.active:                       # re-apply with the new choice
+            self.boost.start(self.boost_options())
+        self.emit("boost")
+
+    def _boost_tick(self):
+        """Raise the priority of a game from your rules while it is in front (opt-in)."""
+        if not (self.boost.active and self.config["boost"]["priority"]):
+            return
+        front = self.api.foreground_exe()
+        if front and any(rule["exe"] == front for rule in self.config["rules"]):
+            if self.boost.raise_priority(self.api.foreground_pid(), front):
+                self.log(f"Raised priority for {front}.", "info")
+                self.emit("boost")
+
+    # ------------------------------------------------------------ trainers and playtime
+    def open_trainer(self, kind):
+        window = getattr(self, "trainer_window", None)
+        try:
+            if window is not None and window.winfo_exists():
+                window.destroy()
+        except tk.TclError:
+            pass
+        self.trainer_window = TrainerWindow(self, kind)
+
+    def _playtime_tick(self):
+        """Every 2 seconds: count time for a game from your rules while it is in front."""
+        front = self.api.foreground_exe()
+        allowed = {rule["exe"] for rule in self.config["rules"]}
+        if front and add_playtime(self.config["playtime"], front, 2, allowed):
+            if self._ticks % 60 == 0:          # save and refresh about once a minute
+                self.schedule_save()
+                self.emit("playtime")
+
+    def reset_playtime(self):
+        self.config["playtime"].clear()
+        self.schedule_save()
+        self.emit("playtime")
+
+    def close_background_app(self, exe):
+        ok, message = close_app(exe)
+        self.status(message, "ok" if ok else "warn", toast=True)
+        return ok
 
     def _own_exes(self):
         name = os.path.basename(sys.executable).lower()
@@ -1362,6 +1515,9 @@ class RayColorApp:
             self.toggle_stretch(True)
         elif not rule["stretch"] and self.stretch.running:
             self.rule_active["stretch_was"] = True
+        if rule.get("boost") and not self.boost.active:
+            self.boost_by_rule = True
+            self.toggle_boost(True, quiet=True)
         self.log(f"Game rule on: {rule['exe']}", "ok")
         self.toast(f"Game profile on: {rule['exe']}")
         self.emit("rules")
@@ -1380,6 +1536,9 @@ class RayColorApp:
         self.apply_vibrance()
         if self.stretch.running and not saved["stretch_was"]:
             self.toggle_stretch(False)
+        if self.boost_by_rule:
+            self.boost_by_rule = False
+            self.toggle_boost(False, quiet=True)
         self._update_header_badge()
         self.emit("crosshair", animate=True)
         self.emit("color", animate=True)
@@ -1393,34 +1552,8 @@ class RayColorApp:
     def set_auto(self, key, value):
         self.config["automation"][key] = value
         self.schedule_save()
-        if key.startswith("break"):
-            self._schedule_breaks()
-        else:
-            self._check_night(force=True)
+        self._check_night(force=True)
         self.emit("auto")
-
-    def _schedule_breaks(self):
-        auto = self.config["automation"]
-        self.break_due = time.time() + auto["break_minutes"] * 60 if auto["break_enabled"] else None
-
-    def break_now(self):
-        if self.break_window is not None:
-            return
-        seconds = self.config["automation"]["break_seconds"]
-        self.break_due = None
-        self.break_window = BreakWindow(self.root, seconds, self._break_snooze, self._break_done)
-        self.break_window.bind("<Destroy>", lambda _e: setattr(self, "break_window", None), add="+")
-
-    def _break_snooze(self):
-        self.break_due = time.time() + 300 if self.config["automation"]["break_enabled"] else None
-        self.emit("auto")
-
-    def _break_done(self):
-        self._schedule_breaks()
-        self.emit("auto")
-
-    def break_remaining(self):
-        return None if self.break_due is None else max(0, int(self.break_due - time.time()))
 
     def _check_night(self, force=False):
         auto = self.config["automation"]
@@ -1447,16 +1580,14 @@ class RayColorApp:
     def _second_tick(self):
         if self.closed:
             return
-        remaining = self.break_remaining()
-        if remaining == 0 and self.break_window is None:
-            self.break_now()
         self._ticks = getattr(self, "_ticks", 0) + 1
         if self._ticks % 2 == 0:
             self._check_rules()
+        self._boost_tick()
+        if self._ticks % 2 == 0:
+            self._playtime_tick()
         if self._ticks % 20 == 1:
             self._check_night()
-        elif self.config["automation"]["break_enabled"]:
-            self.emit("auto")
         self.root.after(1000, self._second_tick)
 
     def open_pattern(self, name):
@@ -1472,7 +1603,7 @@ class RayColorApp:
         actions = {1: self.toggle_crosshair, 2: self.reset_colors, 3: self.revert_resolution,
                    4: self.cycle_profile, 5: lambda: self.adjust_brightness(2),
                    6: lambda: self.adjust_brightness(-2), 7: self.toggle_window,
-                   8: self.toggle_stretch,
+                   8: self.toggle_stretch, 9: self.toggle_boost,
                    10: self.show_window, 11: self.quit_app}
         while True:
             try:
@@ -1490,6 +1621,7 @@ class RayColorApp:
             self.colors_changed = False
             self._remove_recovery()
         self.stretch.stop()
+        self.boost.stop()
         self.restore_vibrance()
         self.vibrance.close()
         if self.resolution_changed and self.api.restore_mode():

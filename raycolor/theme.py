@@ -14,6 +14,23 @@ class _Theme:
 
 
 T = _Theme()
+# Two background styles. Classic is the original warm, accent-tinted dark; Midnight is a cooler,
+# nearly neutral blue-black. The accent color is independent of both.
+SURFACES = {
+    "Classic": ({
+        "BG": "#09090C", "SIDEBAR": "#0C0C10", "SURFACE": "#131318", "SURFACE2": "#1A1A21",
+        "RAISED": "#25252E", "BORDER": "#2E2E3A", "HAIR": "#1E1E26",
+        "TEXT": "#EFEFF4", "MUTED": "#B4B4C4", "DIM": "#838399"},
+        {"BG": 0.025, "SIDEBAR": 0.035, "SURFACE": 0.045, "SURFACE2": 0.06, "RAISED": 0.08,
+         "BORDER": 0.10, "HAIR": 0.06}),
+    "Midnight": ({
+        "BG": "#05070C", "SIDEBAR": "#090C13", "SURFACE": "#0E131C", "SURFACE2": "#151B28",
+        "RAISED": "#212A3D", "BORDER": "#2B364D", "HAIR": "#1A2333",
+        "TEXT": "#F5F8FC", "MUTED": "#AAB6CA", "DIM": "#7B88A0"},
+        {"BG": 0.012, "SIDEBAR": 0.018, "SURFACE": 0.022, "SURFACE2": 0.03, "RAISED": 0.045,
+         "BORDER": 0.06, "HAIR": 0.04}),
+}
+_SURFACE = "Classic"
 BASE = {
     "BG": "#09090C", "SIDEBAR": "#0C0C10", "SURFACE": "#131318", "SURFACE2": "#1A1A21",
     "RAISED": "#25252E", "BORDER": "#2E2E3A", "HAIR": "#1E1E26",
@@ -25,6 +42,7 @@ for _k, _v in BASE.items():
 
 # name: (gradient start, gradient end, text on top of the gradient)
 ACCENTS = {
+    "Aurora": ("#22D3EE", "#34D399", "#031612"),
     "Prism": ("#8B5CF6", "#F472B6", "#FFFFFF"),
     "Solar": ("#F97316", "#FACC15", "#1A1206"),
     "Ocean": ("#22D3EE", "#6366F1", "#FFFFFF"),
@@ -32,8 +50,7 @@ ACCENTS = {
     "Crimson": ("#F43F5E", "#FB923C", "#FFFFFF"),
 }
 assert tuple(ACCENTS) == ACCENT_NAMES
-TINT = {"BG": 0.025, "SIDEBAR": 0.035, "SURFACE": 0.045, "SURFACE2": 0.06, "RAISED": 0.08,
-        "BORDER": 0.10, "HAIR": 0.06}
+TINT = SURFACES["Classic"][1]
 
 
 def mix(first, second, t):
@@ -44,11 +61,17 @@ def mix(first, second, t):
     return "#%02X%02X%02X" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-def set_accent(name):
+def set_accent(name, surface=None):
+    global _SURFACE
+    if surface in SURFACES:
+        _SURFACE = surface
+    base, tint = SURFACES[_SURFACE]
+    for key in ("TEXT", "MUTED", "DIM"):
+        setattr(T, key, base[key])
     start, end, on = ACCENTS.get(name, ACCENTS["Crimson"])
     # surfaces pick up a little of the accent so every theme feels like its own app
-    for key, amount in TINT.items():
-        setattr(T, key, mix(BASE[key], start, amount))
+    for key, amount in tint.items():
+        setattr(T, key, mix(base[key], start, amount))
     T.NAME, T.A1, T.A2, T.ON = name, start, end, on
     T.ACCENT = mix(start, end, 0.35)          # a solid stand-in for the gradient
     T.ACCENT_HI = mix(T.ACCENT, "#FFFFFF", 0.25)
@@ -371,6 +394,11 @@ def draw_icon(c, name, cx, cy, s, color, w=None, tags=()):
     elif name == "folder":
         line((-1, -0.55), (-1, 0.75), (1, 0.75), (1, -0.35), (0.1, -0.35), (-0.15, -0.65),
              (-1, -0.65), (-1, -0.55))
+    elif name == "gauge":
+        c.create_arc(*P(-0.95, -0.95), *P(0.95, 0.95), start=-40, extent=260, style="arc",
+                     outline=color, width=w, tags=tags)
+        line((0, 0.05), (0.52, -0.5))
+        oval(-0.12, -0.07, 0.12, 0.17)
     elif name == "bell":
         c.create_arc(*P(-0.75, -0.9), *P(0.75, 0.6), start=0, extent=180, style="arc",
                      outline=color, width=w, tags=tags)
@@ -378,18 +406,37 @@ def draw_icon(c, name, cx, cy, s, color, w=None, tags=()):
         line((-0.2, 0.95), (0.2, 0.95))
 
 
-def draw_logo(c, cx, cy, size):
-    """The Ray Color mark: a gradient tile with a white crosshair ring."""
+LOGO = {"style": "Crosshair"}      # the chosen built-in icon style (set by the app)
+
+
+def draw_logo(c, cx, cy, size, style=None):
+    """The Ray Color mark in the chosen icon style: a gradient tile with a white glyph."""
+    from . import icons
+    start, end, glyph = icons.style_colors(style or LOGO["style"], (T.A1, T.A2))
     h = size / 2
-    r = size * 0.26
-    gradient_h(c, cx - h, cy - h, cx + h, cy + h, T.A1, T.A2, r=r, step=max(1, int(size / 40)),
-               tags="logo")
-    ring = size * 0.21
-    c.create_oval(cx - ring, cy - ring, cx + ring, cy + ring, outline="#FFFFFF",
-                  width=max(2, size * 0.055), tags="logo")
-    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-        c.create_line(cx + dx * size * 0.11, cy + dy * size * 0.11, cx + dx * size * 0.34,
-                      cy + dy * size * 0.34, fill="#FFFFFF", width=max(2, size * 0.055),
-                      capstyle="round", tags="logo")
-    d = max(1.6, size * 0.045)
-    c.create_oval(cx - d, cy - d, cx + d, cy + d, fill="#FFFFFF", outline="", tags="logo")
+    gradient_h(c, cx - h, cy - h, cx + h, cy + h, start, end, r=size * 0.26,
+               step=max(1, int(size / 40)), tags="logo")
+    kw = {"fill": "#FFFFFF", "tags": "logo"}
+    if glyph == "Dot":
+        d = h * 0.30
+        c.create_oval(cx - d, cy - d, cx + d, cy + d, outline="", **kw)
+    elif glyph == "Ring":
+        d = h * 0.45
+        c.create_oval(cx - d, cy - d, cx + d, cy + d, outline="#FFFFFF", width=max(2, h * 0.16),
+                      tags="logo")
+    elif glyph == "Diamond":
+        d = h * 0.56
+        c.create_polygon(cx, cy - d, cx + d, cy, cx, cy + d, cx - d, cy, outline="", **kw)
+    elif glyph == "Bolt":
+        pts = [v for x, y in icons._BOLT for v in (cx + x * h, cy + y * h)]
+        c.create_polygon(*pts, outline="", **kw)
+    else:
+        ring = size * 0.21
+        c.create_oval(cx - ring, cy - ring, cx + ring, cy + ring, outline="#FFFFFF",
+                      width=max(2, size * 0.055), tags="logo")
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            c.create_line(cx + dx * size * 0.11, cy + dy * size * 0.11, cx + dx * size * 0.34,
+                          cy + dy * size * 0.34, fill="#FFFFFF", width=max(2, size * 0.055),
+                          capstyle="round", tags="logo")
+        d = max(1.6, size * 0.045)
+        c.create_oval(cx - d, cy - d, cx + d, cy + d, outline="", **kw)

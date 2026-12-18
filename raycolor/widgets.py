@@ -20,7 +20,14 @@ def label(parent, text="", size=10, color=None, bold=False, **kw):
 def note(parent, text, color=None, size=9, **kw):
     """Wrapping label. It re-wraps to its own width, so pack it with fill='x'."""
     widget = label(parent, text, size, color or T.MUTED, **kw)
-    widget.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(e.width - 2, 60)))
+
+    def rewrap(event):
+        # Hysteresis: a 1 px wobble in width must not re-wrap, or two columns can flip-flop forever.
+        wanted = max(event.width - 2, 60)
+        if abs(wanted - int(event.widget.cget("wraplength") or 0)) > 3:
+            event.widget.configure(wraplength=wanted)
+
+    widget.bind("<Configure>", rewrap)
     return widget
 
 
@@ -195,7 +202,7 @@ class ScrollFrame(tk.Frame):
 class Card(tk.Frame):
     """Rounded surface. Add content to .body; put header widgets (badges, toggles) in .actions."""
 
-    def __init__(self, parent, title=None, subtitle=None, pad=22, radius=18, surface=None,
+    def __init__(self, parent, title=None, subtitle=None, pad=26, radius=26, surface=None,
                  clickable=None, accent=False):
         self.accent = accent
         self.parent_bg = parent["bg"]
@@ -212,9 +219,12 @@ class Card(tk.Frame):
         if title:
             head = tk.Frame(self.inner, bg=self.surface)
             head.pack(fill="x")
+            # The actions (badge, toggle) are packed first so the title text can never squeeze them.
+            self.actions = tk.Frame(head, bg=self.surface)
+            self.actions.pack(side="right", anchor="n", padx=(px(10), 0))
             texts = tk.Frame(head, bg=self.surface)
             texts.pack(side="left", fill="x", expand=True)
-            self.title_label = label(texts, title, 12, T.TEXT, True)
+            self.title_label = label(texts, title, 14, T.TEXT, True)
             self.title_label.pack(fill="x")
             pip = tk.Canvas(self, width=px(3), height=px(14), bg=self.surface, highlightthickness=0, bd=0)
             gradient_v(pip, 0, 0, px(3), px(14), T.A1, T.A2, step=1)
@@ -222,8 +232,6 @@ class Card(tk.Frame):
             if subtitle:
                 self.subtitle_label = note(texts, subtitle, T.MUTED, 9)
                 self.subtitle_label.pack(fill="x", pady=(px(2), 0))
-            self.actions = tk.Frame(head, bg=self.surface)
-            self.actions.pack(side="right", anchor="n", padx=(px(10), 0))
         self.body = tk.Frame(self.inner, bg=self.surface)
         self.body.pack(fill="x", pady=(px(14) if title else 0, 0))
         if clickable:
@@ -309,7 +317,7 @@ class Button(tk.Canvas):
     def __init__(self, parent, text="", command=None, kind="secondary", icon=None, small=False,
                  selected=False, tip=None):
         self.small = small
-        self.height = px(34 if small else 44)
+        self.height = px(36 if small else 48)
         super().__init__(parent, height=self.height, bg=parent["bg"], highlightthickness=0, bd=0,
                          cursor="hand2", takefocus=1)
         self.text, self.command, self.kind, self.icon = text, command, kind, icon
@@ -394,7 +402,7 @@ class Button(tk.Canvas):
     def redraw(self):
         self.delete("all")
         w, h = max(self.winfo_width(), 4), self.height
-        hot, r = self.hot, px(10 if not self.small else 8)
+        hot, r = self.hot, h / 2
         text_color, weight = T.TEXT, True
         if not self.enabled:
             rrect(self, 0.5, 0.5, w - 0.5, h - 0.5, r, fill=T.SURFACE2, outline=T.HAIR)
@@ -1175,3 +1183,31 @@ class ColorPicker(tk.Frame):
             self.on_change(self.color)
         else:
             self.hex_var.set(self.color)
+
+
+class Meter(tk.Canvas):
+    """A labelled horizontal bar for a live percentage (0 to 100)."""
+
+    def __init__(self, parent, text):
+        super().__init__(parent, bg=parent["bg"], highlightthickness=0, bd=0, height=px(46))
+        self.text, self.value, self.detail = text, 0, ""
+        self.bind("<Configure>", lambda _e: self.redraw())
+
+    def set(self, value, detail=""):
+        value = max(0, min(100, value))
+        if (value, detail) != (self.value, self.detail):
+            self.value, self.detail = value, detail
+            self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        w = max(self.winfo_width(), px(40))
+        self.create_text(0, px(9), text=self.text, anchor="w", fill=T.MUTED, font=font(9, True))
+        self.create_text(w, px(9), text=self.detail or f"{self.value}%", anchor="e", fill=T.TEXT,
+                         font=font(9, True))
+        top, bottom = px(24), px(36)
+        rrect(self, 0, top, w, bottom, (bottom - top) / 2, fill=T.SURFACE2, outline="")
+        fill_w = max(bottom - top, w * self.value / 100)
+        hot = self.value >= 90
+        gradient_h(self, 0, top, fill_w, bottom, T.WARN if hot else T.A1, T.ERROR if hot else T.A2,
+                   r=(bottom - top) / 2, step=2)

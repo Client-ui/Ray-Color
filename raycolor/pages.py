@@ -1,4 +1,4 @@
-"""The seven pages of the Ray Color window."""
+"""The pages of the Ray Color window."""
 
 import os
 import random
@@ -6,7 +6,7 @@ import sys
 import time
 import tkinter as tk
 
-from . import core, theme
+from . import core, icons, sensitivity, stats, theme
 from .core import (COLOR_DEFAULTS, COLOR_PRESETS, COLOR_RANGES, CROSS_PRESETS, CROSS_RANGES,
                    CROSS_ADVANCED, DEFAULT_CONFIG, SHAPES, SWATCHES, RES_PRESETS, ScalingControl,
                    VibranceControl, aspect_text, build_ramp, clamp, clock_text, draw_crosshair,
@@ -15,16 +15,18 @@ from .core import (COLOR_DEFAULTS, COLOR_PRESETS, COLOR_RANGES, CROSS_PRESETS, C
 from .overlays import PATTERNS
 from .theme import (T, animate, draw_icon, draw_logo, font, gradient_h, gradient_v, mix, mono,
                     px, rrect, text_width)
-from .widgets import (Badge, Button, Card, ColorPicker, Field, ScrollFrame, Segmented, Select,
+from .boost import heavy_apps
+from .widgets import (Badge, Button, Card, ColorPicker, Field, Meter, ScrollFrame, Segmented, Select,
                       Slider, Tile, Toggle, crosshair_painter, divider, kbd, label, note,
                       scaled_crosshair, crosshair_extent)
 
-PAGE_ORDER = ("Home", "Crosshair", "Colors", "Display", "Games", "Profiles", "Tools", "Settings")
+PAGE_ORDER = ("Home", "Crosshair", "Colors", "Display", "Games", "Boost", "Profiles", "Tools",
+              "Settings")
 
 
 def make_page(name, app, parent):
     return {"Home": HomePage, "Crosshair": CrosshairPage, "Colors": ColorsPage,
-            "Display": DisplayPage, "Games": GamesPage, "Profiles": ProfilesPage, "Tools": ToolsPage,
+            "Display": DisplayPage, "Games": GamesPage, "Boost": BoostPage, "Profiles": ProfilesPage, "Tools": ToolsPage,
             "Settings": SettingsPage}[name](app, parent)
 
 
@@ -58,7 +60,7 @@ class Page:
         self.app = app
         self.scroll = ScrollFrame(parent)
         body = self.scroll.body
-        pad = px(30)
+        pad = px(34)
         self.top = tk.Frame(body, bg=T.BG)
         self.top.pack(fill="x", padx=pad)
         self.cols = tk.Frame(body, bg=T.BG)
@@ -116,44 +118,28 @@ class Page:
 
 # ================================================================ Home
 
-TIPS = (
-    "Press Ctrl+K anywhere in the app to search every command.",
-    "Crosshair too small on a 4K screen? Turn on Scale with resolution in the Crosshair page.",
-    "Ctrl+Alt+X toggles the crosshair from inside any windowed or borderless game.",
-    "Share codes start with RAY1-. Paste a friend's into Profiles to import their setup.",
-    "Brightness hotkeys are Ctrl+Alt+PageUp and PageDown, so they never fight Intel's rotate keys.",
-    "Night schedule on the Colors page warms your screen automatically in the evening.",
-    "Double-click any slider to reset it to its default.",
-    "The 20-20-20 reminder gives your eyes a break every 20 minutes.",
-)
-
-
 class HomePage(Page):
-
-    def _next_tip(self):
-        self.tip_text.config(text=random.choice(TIPS))
-
-    title, subtitle = "Home", "Your display, tuned the way you like it."
 
     def build(self):
         app = self.app
-        hero = self.card(col=-1, pad=24, radius=18, accent=True)
-        row = tk.Frame(hero.body, bg=T.SURFACE)
+        hs = mix(T.SURFACE, T.A1, 0.16)
+        hero = self.card(col=-1, pad=32, radius=30, accent=True, surface=hs)
+        row = tk.Frame(hero.body, bg=hs)
         row.pack(fill="x")
-        art = tk.Canvas(row, width=px(120), height=px(120), bg=T.SURFACE, highlightthickness=0)
+        art = tk.Canvas(row, width=px(150), height=px(150), bg=hs, highlightthickness=0)
         art.pack(side="right", padx=(px(20), 0))
-        for i, radius in enumerate((56, 42, 28)):
-            art.create_oval(px(60 - radius), px(60 - radius), px(60 + radius), px(60 + radius),
-                            outline=mix(T.SURFACE, T.A1, 0.12 + 0.1 * i), width=1)
-        draw_logo(art, px(60), px(60), px(74))
-        words = tk.Frame(row, bg=T.SURFACE)
+        for i, radius in enumerate((72, 54, 36)):
+            art.create_oval(px(75 - radius), px(75 - radius), px(75 + radius), px(75 + radius),
+                            outline=mix(hs, T.A2, 0.18 + 0.14 * i), width=1)
+        draw_logo(art, px(75), px(75), px(84))
+        words = tk.Frame(row, bg=hs)
         words.pack(side="left", fill="x", expand=True)
         hour = time.localtime().tm_hour
         greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
-        label(words, greeting + ".", 20, T.TEXT, True).pack(fill="x")
-        self.summary = note(words, "", T.MUTED, 10)
+        label(words, greeting + ".", 30, T.TEXT, True, bg=hs).pack(fill="x")
+        self.summary = note(words, "", T.MUTED, 11)
         self.summary.pack(fill="x", pady=(px(4), px(16)))
-        buttons = tk.Frame(words, bg=T.SURFACE)
+        buttons = tk.Frame(words, bg=hs)
         buttons.pack(fill="x")
         self.hero_toggle = Button(buttons, "Turn crosshair on", app.toggle_crosshair,
                                   kind="primary", icon="crosshair")
@@ -166,14 +152,14 @@ class HomePage(Page):
         specs = (("Crosshair", "crosshair"), ("Colors", "colors"), ("Display", "display"),
                  ("Profiles", "profiles"))
         for name, icon in specs:
-            card = Card(self.tile_box, pad=16, radius=14, clickable=lambda n=name: app.go(n))
+            card = Card(self.tile_box, pad=20, radius=22, clickable=lambda n=name: app.go(n))
             head = tk.Frame(card.body, bg=T.SURFACE)
             head.pack(fill="x")
             ic = tk.Canvas(head, width=px(22), height=px(22), bg=T.SURFACE, highlightthickness=0)
             ic.pack(side="left")
             draw_icon(ic, icon, px(11), px(11), px(8), T.A2)
             label(head, name.upper(), 8, T.DIM, True).pack(side="left", padx=px(8))
-            value = label(card.body, "", 15, T.TEXT, True)
+            value = label(card.body, "", 18, T.TEXT, True)
             value.pack(fill="x", pady=(px(10), 0))
             sub = label(card.body, "", 9, T.MUTED)
             sub.pack(fill="x")
@@ -187,43 +173,29 @@ class HomePage(Page):
         grid.pack(fill="x")
         self.night_button = Button(grid, "Night preset", self._night, icon="moon")
         buttons = [
-            Button(grid, "Randomize crosshair", app.randomize_crosshair, icon="dice"),
+            Button(grid, "Random crosshair", app.randomize_crosshair, icon="dice"),
             self.night_button,
             Button(grid, "Reset colors", app.reset_colors, icon="reset"),
             Button(grid, "Native resolution", app.revert_resolution, icon="display"),
-            Button(grid, "Test pattern", lambda: app.open_pattern("Gradient"), icon="pattern"),
-            Button(grid, "Eye break now", app.break_now, icon="eye"),
+            Button(grid, "Screen stretch", app.toggle_stretch, icon="bolt"),
+            Button(grid, "Game boost", app.toggle_boost, icon="gauge"),
         ]
         grid_of(grid, buttons, 2)
 
-        keys = self.card("Hotkeys", "Work from anywhere, even in games, while Ray Color runs.", col=0)
-        for combo, text in app.HOTKEY_HELP[:6]:
+        self.activity = self.card("Activity", col=0)
+        self.log_box = tk.Frame(self.activity.body, bg=T.SURFACE)
+        self.log_box.pack(fill="x")
+
+        keys = self.card("Hotkeys", "Work from anywhere, even in games, while Ray Color runs.", col=1)
+        for combo, text in app.HOTKEY_HELP:
             line = tk.Frame(keys.body, bg=T.SURFACE)
             line.pack(fill="x", pady=px(3))
             kbd(line, combo).pack(side="left")
             label(line, text, 10, T.MUTED).pack(side="left", padx=px(12))
 
-        tip = self.card("Did you know?", col=1)
-        self.tip_text = note(tip.body, random.choice(TIPS), T.MUTED, 10)
-        self.tip_text.pack(fill="x")
-        Button(tip.body, "Another tip", self._next_tip, kind="ghost", small=True, icon="bolt").pack(
-            anchor="w", pady=(px(8), 0))
-
-        self.activity = self.card("Activity", col=1)
-        self.log_box = tk.Frame(self.activity.body, bg=T.SURFACE)
-        self.log_box.pack(fill="x")
-        care = self.card("Eye care", col=1)
-        self.care_value = label(care.body, "", 15, T.TEXT, True)
-        self.care_value.pack(fill="x")
-        self.care_hint = note(care.body, "", T.MUTED)
-        self.care_hint.pack(fill="x", pady=(px(2), 0))
-        Button(care.body, "Open eye care", lambda: app.go("Tools"), kind="ghost", small=True).pack(
-            anchor="w", pady=(px(8), 0))
-
         for topic in ("crosshair", "color", "display", "profiles"):
             app.on(topic, self.refresh)
         app.on("log", self.refresh_log)
-        app.on("auto", self.refresh_care)
 
     def _night(self):
         self.app.use_preset(self.app.config["automation"]["night_preset"])
@@ -272,7 +244,6 @@ class HomePage(Page):
         value.configure(text=profile or "None")
         sub.configure(text=f"{len(cfg['profiles'])} saved \u00b7 {len(core.BUILTIN_PROFILES)} starters")
         self.refresh_log()
-        self.refresh_care()
 
     def refresh_log(self, **_kw):
         for child in self.log_box.winfo_children():
@@ -286,17 +257,6 @@ class HomePage(Page):
             dot.create_oval(px(1), px(1), px(9), px(9), fill=colors[level], outline="")
             label(line, stamp, 9, T.DIM).pack(side="left", padx=px(8), anchor="n")
             note(line, message, T.TEXT, 9).pack(side="left", fill="x", expand=True)
-
-    def refresh_care(self, **_kw):
-        app = self.app
-        auto = app.config["automation"]
-        remaining = app.break_remaining()
-        if remaining is None:
-            self.care_value.configure(text="Off")
-            self.care_hint.configure(text="Get a gentle reminder to rest your eyes. Turn it on in Tools.")
-        else:
-            self.care_value.configure(text=f"Next break in {remaining // 60}:{remaining % 60:02d}")
-            self.care_hint.configure(text=f"Every {auto['break_minutes']} minutes, look away for {auto['break_seconds']} seconds.")
 
 
 # ================================================================ Crosshair
@@ -847,7 +807,7 @@ class GamesPage(Page):
 
         stretch = self.card("Screen stretch", "Fill the screen with a 4:3 look while Windows stays at native resolution.", col=0)
         self.stretch_var = tk.BooleanVar(value=app.stretch.running)
-        Toggle(stretch.body, "Screen stretch", self.stretch_var,
+        Toggle(stretch.body, "Enable screen stretch", self.stretch_var,
                lambda: app.toggle_stretch(self.stretch_var.get()),
                "Ctrl+Alt+S from anywhere.").pack(fill="x", pady=(0, px(10)))
         self.diagram = StretchDiagram(stretch.body, (cfg["x"], cfg["y"]))
@@ -867,14 +827,14 @@ class GamesPage(Page):
         self.stretch_note.pack(fill="x", pady=(px(12), 0))
 
         how = self.card("How it works", col=0)
-        for text in ("Shows the middle of your screen, enlarged. Nothing about your display mode changes, so "
-                     "alt-tab is instant and there is no black flash.",
+        for text in ("Shows the middle of your screen, enlarged. Your display mode never changes, so "
+                     "alt-tab stays instant.",
                      "Works with windowed and borderless games. Exclusive fullscreen bypasses it; switch the "
                      "game to borderless.",
-                     "It is a picture: the mouse still works on the normal screen. It suits shooters where you "
-                     "aim with raw input. Your crosshair stays sharp and is not stretched.",
-                     "Shortcut Ctrl+Alt+S. Quitting Ray Color always turns it off. Some anti-cheat systems "
-                     "dislike overlays; check your game's rules."):
+                     "It is a picture: the mouse still works on the normal screen, which suits shooters that "
+                     "use raw input. Your crosshair and this window stay sharp and on top, never stretched.",
+                     "Shortcut Ctrl+Alt+S. If Windows ever stops the stretch, it switches itself off instead "
+                     "of leaving the screen blank. Some anti-cheat systems dislike overlays; check your game's rules."):
             line = row_frame(how.body, pady=(0, px(6)))
             tk.Canvas(line, width=px(6), height=px(6), bg=T.SURFACE, highlightthickness=0).pack(
                 side="left", anchor="n", pady=px(6))
@@ -905,19 +865,57 @@ class GamesPage(Page):
                                      lambda v: setattr(self, "profile_value", v), width=220,
                                      placeholder="Choose a profile")
         self.profile_select.pack(anchor="w")
+        self.rule_boost_var = tk.BooleanVar(value=False)
+        Toggle(add.body, "Also turn on game boost", self.rule_boost_var, None,
+               "Uses your choices on the Boost page.").pack(fill="x", pady=(px(10), 0))
         self.rule_stretch_var = tk.BooleanVar(value=False)
         Toggle(add.body, "Also turn on screen stretch", self.rule_stretch_var, None,
                "Uses your stretch values from the left.").pack(fill="x", pady=(px(12), 0))
         Button(add.body, "Add game rule", self._add, kind="primary", icon="plus").pack(
             anchor="w", pady=(px(12), 0))
 
+        play = self.card("Playtime", "How long each game from your rules has been in front. Stored only on this PC.", col=1)
+        self.play_box = tk.Frame(play.body, bg=T.SURFACE)
+        self.play_box.pack(fill="x")
+        Button(play.body, "Reset playtime", self._reset_playtime, kind="ghost", small=True,
+               icon="reset").pack(anchor="w", pady=(px(10), 0))
+
         app.on("stretch", self.refresh)
         app.on("rules", self.refresh_rules)
+        app.on("rules", self.refresh_playtime)
+        app.on("playtime", self.refresh_playtime)
         self.refresh()
         self.refresh_rules()
+        self.refresh_playtime()
+
+    def refresh_playtime(self, **_kw):
+        app = self.app
+        for child in self.play_box.winfo_children():
+            child.destroy()
+        rows = sorted(((rule["exe"], app.config["playtime"].get(rule["exe"], 0)) for rule in app.config["rules"]),
+                      key=lambda item: item[1], reverse=True)
+        if not rows:
+            note(self.play_box, "Add a game rule and its playtime shows up here.", T.DIM).pack(fill="x")
+            return
+        total = sum(seconds for _exe, seconds in rows)
+        for exe, seconds in rows:
+            line = tk.Frame(self.play_box, bg=T.SURFACE)
+            line.pack(fill="x", pady=px(3))
+            label(line, exe, 10, T.MUTED).pack(side="left")
+            label(line, stats.format_duration(seconds) if seconds else "none yet", 10, T.TEXT, True).pack(side="right")
+        if len(rows) > 1:
+            divider(self.play_box, px(6))
+            line = tk.Frame(self.play_box, bg=T.SURFACE)
+            line.pack(fill="x")
+            label(line, "Total", 10, T.DIM, True).pack(side="left")
+            label(line, stats.format_duration(total), 10, T.TEXT, True).pack(side="right")
+
+    def _reset_playtime(self):
+        self.app.reset_playtime()
 
     def _add(self):
-        if self.app.add_rule(self.exe_var.get(), self.profile_value, self.rule_stretch_var.get()):
+        if self.app.add_rule(self.exe_var.get(), self.profile_value, self.rule_stretch_var.get(),
+                             self.rule_boost_var.get()):
             self.exe_var.set("")
 
     def _detect(self):
@@ -957,7 +955,7 @@ class GamesPage(Page):
             texts = tk.Frame(line, bg=T.SURFACE2)
             texts.pack(side="left", fill="x", expand=True)
             label(texts, rule["exe"], 10, T.TEXT, True, bg=T.SURFACE2).pack(fill="x")
-            extra = (rule["profile"] or "no profile") + ("  \u00b7  stretch on" if rule["stretch"] else "")
+            extra = (rule["profile"] or "no profile") + ("  \u00b7  stretch on" if rule["stretch"] else "") + ("  \u00b7  boost on" if rule.get("boost") else "")
             label(texts, extra, 9, T.MUTED, bg=T.SURFACE2).pack(fill="x")
             Button(line, "", lambda e=rule["exe"]: app.delete_rule(e), kind="ghost", small=True,
                    icon="trash", tip="Remove rule").pack(side="right")
@@ -1063,7 +1061,7 @@ class DisplayPage(Page):
         self.stretch_badge.pack()
         self.stretch_var = tk.BooleanVar(value=False)
         self.stretch_toggle = Toggle(stretch.body, "Stretch the image to fill the screen", self.stretch_var,
-                                     lambda: app.toggle_stretch(self.stretch_var.get()),
+                                     lambda: app.toggle_scaling(self.stretch_var.get()),
                                      "Applied right away and again after every resolution change.")
         self.stretch_toggle.pack(fill="x")
         self.diagram = ScalingDiagram(stretch.body)
@@ -1208,6 +1206,114 @@ class DisplayPage(Page):
         self.update_aspect()
 
 
+# ================================================================ Boost
+class BoostPage(Page):
+    title = "Boost"
+    subtitle = "Smoother games: a few safe, reversible Windows settings and a look at what is using your PC."
+    OPTIONS = (
+        ("power_plan", "High performance power plan",
+         "Stops Windows from slowing your CPU to save power. The biggest win on laptops and Balanced desktops."),
+        ("game_mode", "Windows Game Mode",
+         "Asks Windows to favor your game over background tasks."),
+        ("priority", "Raise priority of games in my game rules",
+         "Touches the game's own process, so it is off by default. Check your game's anti-cheat rules first."),
+    )
+
+    def build(self):
+        app = self.app
+        main = self.card("Game boost", "Turn it on before you play. It is undone when you turn it off or quit.", col=0)
+        self.badge = Badge(main.actions, "OFF", T.DIM)
+        self.badge.pack()
+        self.boost_var = tk.BooleanVar(value=app.boost.active)
+        Toggle(main.body, "Game boost", self.boost_var, lambda: app.toggle_boost(self.boost_var.get()),
+               "Ctrl+Alt+B from anywhere. You can also tie it to a game in Games > Game rules.").pack(fill="x")
+        divider(main.body, px(12))
+        self.option_vars = {}
+        for key, text, hint in self.OPTIONS:
+            var = tk.BooleanVar(value=app.config["boost"][key])
+            self.option_vars[key] = var
+            Toggle(main.body, text, var, lambda k=key: app.set_boost_option(k, self.option_vars[k].get()),
+                   hint).pack(fill="x", pady=(0, px(10)))
+        self.result_box = tk.Frame(main.body, bg=T.SURFACE)
+        self.result_box.pack(fill="x")
+
+        know = self.card("Good to know", col=0)
+        for text in (
+                "Boost cannot raise FPS beyond what your hardware can do. Expect steadier frame times, not magic.",
+                "The biggest gains usually come from closing heavy apps, the High performance plan on laptops, "
+                "and current graphics drivers.",
+                "Ray Color never reads or writes game memory or game files. If Ray Color is closed unexpectedly, "
+                "the next start puts your power plan back."):
+            note(know.body, text, T.MUTED, 10).pack(fill="x", pady=(0, px(8)))
+
+        load = self.card("Live load", "How busy your PC is right now.", col=1)
+        self.cpu = Meter(load.body, "CPU")
+        self.cpu.pack(fill="x", pady=(0, px(10)))
+        self.ram = Meter(load.body, "Memory")
+        self.ram.pack(fill="x")
+
+        apps = self.card("Heavy background apps",
+                         "The biggest memory users. Close asks an app to quit politely, so save your work first.", col=1)
+        Button(apps.actions, "Refresh", self.refresh_apps, kind="ghost", small=True, icon="reset").pack()
+        self.apps_box = tk.Frame(apps.body, bg=T.SURFACE)
+        self.apps_box.pack(fill="x")
+        note(self.apps_box, "Press Refresh to look.", T.DIM).pack(fill="x")
+        app.on("boost", self.refresh)
+        self.refresh()
+        self._scanned = False
+        self._tick()
+
+    def refresh(self, **_kw):
+        app = self.app
+        self.boost_var.set(app.boost.active)
+        for key, var in self.option_vars.items():
+            var.set(app.config["boost"][key])
+        self.badge.set("ON" if app.boost.active else "OFF", T.OK if app.boost.active else T.DIM)
+        for child in self.result_box.winfo_children():
+            child.destroy()
+        lines = [("\u2713  " + text, T.OK) for text in app.boost.applied]
+        lines += [("!  " + text, T.WARN) for text in app.boost.problems]
+        lines += [("\u2713  Priority raised: " + ", ".join(app.boost.prioritized), T.OK)] if app.boost.prioritized else []
+        for text, color in lines:
+            label(self.result_box, text, 10, color).pack(fill="x", pady=1)
+
+    def _tick(self):
+        try:
+            if self.scroll.winfo_ismapped():
+                self.cpu.set(self.app.load_meter.cpu_percent())
+                percent, used, total = self.app.load_meter.memory()
+                self.ram.set(percent, f"{used:.1f} of {total:.1f} GB")
+                if not self._scanned:
+                    self._scanned = True
+                    self.refresh_apps()
+            self.scroll.after(1000, self._tick)
+        except tk.TclError:
+            pass                      # the page was rebuilt
+
+    def refresh_apps(self):
+        for child in self.apps_box.winfo_children():
+            child.destroy()
+        rows = heavy_apps(8, keep=self.app._own_exes())
+        if not rows:
+            note(self.apps_box, "Nothing to show right now.", T.DIM).pack(fill="x")
+            return
+        for exe, count, megabytes in rows:
+            card = Card(self.apps_box, pad=10, radius=14, surface=T.SURFACE2)
+            card.pack(fill="x", pady=px(4))
+            line = tk.Frame(card.body, bg=T.SURFACE2)
+            line.pack(fill="x")
+            texts = tk.Frame(line, bg=T.SURFACE2)
+            texts.pack(side="left", fill="x", expand=True)
+            label(texts, exe, 10, T.TEXT, True, bg=T.SURFACE2).pack(fill="x")
+            detail = f"{megabytes:,} MB" + (f"  \u00b7  {count} processes" if count > 1 else "")
+            label(texts, detail, 9, T.MUTED, bg=T.SURFACE2).pack(fill="x")
+            Button(line, "Close", lambda e=exe: self._close(e), kind="danger", small=True).pack(side="right")
+
+    def _close(self, exe):
+        self.app.close_background_app(exe)
+        self.scroll.after(1500, self.refresh_apps)
+
+
 # ================================================================ Profiles
 
 class ProfilesPage(Page):
@@ -1308,7 +1414,7 @@ class ProfilesPage(Page):
 # ================================================================ Tools
 
 class ToolsPage(Page):
-    title, subtitle = "Tools", "Calibration screens, eye care and system details."
+    title, subtitle = "Tools", "Sensitivity converter, calibration screens and system details."
 
     def build(self):
         app = self.app
@@ -1321,19 +1427,49 @@ class ToolsPage(Page):
             tiles.append(Tile(grid, name, lambda n=name: app.open_pattern(n), self._pattern_painter(name), height=78))
         grid_of(grid, tiles, 3)
 
-        care = self.card("Eye care", "A gentle 20-20-20 reminder: every 20 minutes, look 20 feet away for 20 seconds.", col=0)
-        self.care_var = tk.BooleanVar(value=auto["break_enabled"])
-        Toggle(care.actions, "", self.care_var, lambda: app.set_auto("break_enabled", self.care_var.get())).pack()
-        self.care_label = label(care.body, "", 15, T.TEXT, True)
-        self.care_label.pack(fill="x", pady=(0, px(8)))
-        self.care_sliders = {}
-        for key, text, low, high in (("break_minutes", "Remind me every (minutes)", 5, 120),
-                                     ("break_seconds", "Break length (seconds)", 10, 120)):
-            slider = Slider(care.body, text, low, high, 1, auto[key], lambda v, k=key: app.set_auto(k, v),
-                            default=DEFAULT_CONFIG["automation"][key])
-            slider.pack(fill="x", pady=px(6))
-            self.care_sliders[key] = slider
-        Button(care.body, "Take a break now", app.break_now, icon="eye").pack(anchor="w", pady=(px(10), 0))
+        train = self.card("Warm-up tests", "Two quick tests to get your hands going. Your bests are saved.", col=0)
+        self.train_note = tk.Frame(train.body, bg=T.SURFACE)
+        self.train_note.pack(fill="x", pady=(0, px(12)))
+        line = row_frame(train.body)
+        Button(line, "Reaction test", lambda: app.open_trainer("reaction"), icon="bolt").pack(side="left")
+        Button(line, "Click speed test", lambda: app.open_trainer("cps"), icon="bolt").pack(side="left", padx=px(8))
+        self._train_refresh()
+        app.on("trainer", lambda **_kw: self._train_refresh())
+
+        sens = self.card("Sensitivity converter",
+                         "Keep the same turn distance when you switch games.", col=1)
+        cfg = app.config["sensitivity"]
+        self.dpi_var, self.sens_var = tk.StringVar(value=str(cfg["dpi"])), tk.StringVar(value=f"{cfg['sens']:g}")
+        self.yaw_var = tk.StringVar(value=f"{cfg['yaw']:g}")
+        fields = tk.Frame(sens.body, bg=T.SURFACE)
+        fields.pack(fill="x")
+        fields.columnconfigure((0, 1), weight=1, uniform="sens")
+        for column, (caption, var) in enumerate((("Mouse DPI", self.dpi_var), ("In-game sensitivity", self.sens_var))):
+            cell = tk.Frame(fields, bg=T.SURFACE)
+            cell.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else px(6), px(6) if column == 0 else 0))
+            label(cell, caption, 9, T.DIM, True).pack(fill="x", pady=(0, px(4)))
+            Field(cell, var, width=8).pack(fill="x")
+        names = list(sensitivity.GAMES) + ["Custom"]
+        game = cfg["game"] if cfg["game"] in names else names[0]
+        cell = tk.Frame(fields, bg=T.SURFACE)
+        cell.grid(row=1, column=0, sticky="ew", padx=(0, px(6)), pady=(px(12), 0))
+        label(cell, "Game", 9, T.DIM, True).pack(fill="x", pady=(0, px(4)))
+        self.game_select = Select(cell, names, game, self._game_picked, width=170)
+        self.game_select.pack(fill="x")
+        cell = tk.Frame(fields, bg=T.SURFACE)
+        cell.grid(row=1, column=1, sticky="ew", padx=(px(6), 0), pady=(px(12), 0))
+        label(cell, "Degrees per mouse count (yaw)", 9, T.DIM, True).pack(fill="x", pady=(0, px(4)))
+        Field(cell, self.yaw_var, width=8).pack(fill="x")
+        for var in (self.dpi_var, self.sens_var, self.yaw_var):
+            var.trace_add("write", lambda *_: self._sens_update())
+        self.sens_result = tk.Frame(sens.body, bg=T.SURFACE)
+        self.sens_result.pack(fill="x", pady=(px(16), 0))
+        line = row_frame(sens.body, pady=(px(12), 0))
+        Button(line, "Copy results", self._sens_copy, icon="copy").pack(side="left")
+        note(sens.body, "Yaw values are the ones the community publishes and can change in game patches. "
+                        "Check one result in-game; edit the yaw box if a game differs.",
+             T.DIM).pack(fill="x", pady=(px(10), 0))
+        self._sens_update()
 
         system = self.card("System", "What Ray Color found on this PC.", col=1)
         self.info_box = tk.Frame(system.body, bg=T.SURFACE)
@@ -1341,7 +1477,61 @@ class ToolsPage(Page):
         line = row_frame(system.body, pady=(px(14), 0))
         Button(line, "Copy diagnostics", lambda: app.copy_text(app.diagnostics(), "Diagnostics copied."), icon="copy").pack(side="left")
         Button(line, "Open settings folder", self._open_folder, kind="ghost", icon="folder").pack(side="left", padx=px(6))
-        app.on("auto", self.refresh_care)
+
+    def _train_refresh(self):
+        rec = self.app.config["trainer"]
+        for child in self.train_note.winfo_children():
+            child.destroy()
+        reaction = f"{rec['reaction_best']} ms" if rec["reaction_best"] else "not played yet"
+        clicks = f"{rec['cps_best']:g} clicks/s" if rec["cps_best"] else "not played yet"
+        for caption, value in (("Best reaction time", reaction), ("Best click speed", clicks)):
+            row = tk.Frame(self.train_note, bg=T.SURFACE)
+            row.pack(fill="x", pady=px(3))
+            label(row, caption, 10, T.MUTED).pack(side="left")
+            label(row, value, 10, T.TEXT, True).pack(side="right")
+
+    def _game_picked(self, name):
+        if name in sensitivity.GAMES:
+            self.yaw_var.set(f"{sensitivity.GAMES[name]:g}")
+        self.app.config["sensitivity"]["game"] = name
+        self._sens_update()
+
+    def _sens_values(self):
+        parse = sensitivity.parse_number
+        return parse(self.dpi_var.get()), parse(self.sens_var.get()), parse(self.yaw_var.get())
+
+    def _sens_update(self):
+        dpi, sens, yaw = self._sens_values()
+        for child in self.sens_result.winfo_children():
+            child.destroy()
+        cm = sensitivity.cm_per_360(dpi, sens, yaw) if None not in (dpi, sens, yaw) else None
+        if cm is None:
+            note(self.sens_result, "Enter a DPI (100 to 32000), a sensitivity and a yaw to see results.",
+                 T.WARN).pack(fill="x")
+            return
+        cfg = self.app.config["sensitivity"]
+        cfg.update(dpi=int(dpi), sens=sens, yaw=yaw)
+        self.app.schedule_save()
+        head = tk.Frame(self.sens_result, bg=T.SURFACE)
+        head.pack(fill="x")
+        label(head, f"{cm:.1f} cm", 20, T.TEXT, True).pack(side="left")
+        label(head, f"  per 360\u00b0   \u00b7   {cm / 2.54:.1f} in   \u00b7   eDPI {dpi * sens:,.0f}", 10,
+              T.MUTED).pack(side="left", pady=(px(8), 0))
+        divider(self.sens_result, px(10))
+        for name, value in sensitivity.convert(dpi, sens, yaw):
+            row = tk.Frame(self.sens_result, bg=T.SURFACE)
+            row.pack(fill="x", pady=px(3))
+            label(row, name, 10, T.MUTED).pack(side="left")
+            label(row, sensitivity.format_sens(value), 11, T.TEXT, True).pack(side="right")
+
+    def _sens_copy(self):
+        dpi, sens, yaw = self._sens_values()
+        if None in (dpi, sens, yaw) or sensitivity.cm_per_360(dpi, sens, yaw) is None:
+            self.app.status("Enter valid numbers first.", "warn", toast=True)
+            return
+        lines = [f"{dpi:g} DPI, sensitivity {sens:g}: {sensitivity.cm_per_360(dpi, sens, yaw):.1f} cm per 360"]
+        lines += [f"{name}: {sensitivity.format_sens(value)}" for name, value in sensitivity.convert(dpi, sens, yaw)]
+        self.app.copy_text("\n".join(lines), "Sensitivity results copied.")
 
     def _pattern_painter(self, name):
         def paint(canvas, cx, cy, w, h):
@@ -1376,11 +1566,6 @@ class ToolsPage(Page):
         except (AttributeError, OSError):
             self.app.status("Could not open the folder.", "warn")
 
-    def refresh_care(self, **_kw):
-        remaining = self.app.break_remaining()
-        self.care_var.set(self.app.config["automation"]["break_enabled"])
-        self.care_label.configure(text="Off" if remaining is None else f"Next break in {remaining // 60}:{remaining % 60:02d}")
-
     def refresh(self, **_kw):
         app = self.app
         for child in self.info_box.winfo_children():
@@ -1400,7 +1585,6 @@ class ToolsPage(Page):
             label(line, key, 10, T.MUTED).pack(side="left")
             label(line, value, 10, T.TEXT, True).pack(side="right")
             divider(self.info_box)
-        self.refresh_care()
 
 
 # ================================================================ Settings
@@ -1418,7 +1602,11 @@ class SettingsPage(Page):
             tile = Tile(grid, name, lambda n=name: app.set_accent(n), self._accent_painter(a, b), height=72)
             tile.set_selected(name == ui["accent"])
             tiles.append(tile)
-        grid_of(grid, tiles, 5)
+        grid_of(grid, tiles, 3)
+        label(look.body, "Background", 9, T.DIM, True).pack(fill="x", pady=(px(16), px(4)))
+        Segmented(look.body, core.SURFACE_NAMES, ui["surface"], app.set_surface).pack(anchor="w")
+        note(look.body, "Classic is the original warm dark. Midnight is a cooler blue-black.",
+             T.DIM).pack(fill="x", pady=(px(6), 0))
         label(look.body, "Interface size", 9, T.DIM, True).pack(fill="x", pady=(px(16), px(4)))
         zooms = ("90%", "100%", "115%", "130%")
         current = min(zooms, key=lambda z: abs(int(z[:-1]) - ui.get("zoom", 100)))
@@ -1426,6 +1614,26 @@ class SettingsPage(Page):
         self.anim_var = tk.BooleanVar(value=ui["animations"])
         Toggle(look.body, "Animations", self.anim_var, lambda: app.set_animations(self.anim_var.get()),
                "Turns off automatically when Windows animation effects are disabled.").pack(fill="x", pady=(px(16), 0))
+
+        icon = self.card("App icon", "Shown in the title bar, taskbar and tray, and as the logo here.", col=0)
+        grid = tk.Frame(icon.body, bg=T.SURFACE)
+        grid.pack(fill="x")
+        tiles = []
+        for name in icons.STYLES:
+            tile = Tile(grid, name, lambda n=name: app.set_icon_style(n),
+                        lambda canvas, cx, cy, w, h, n=name: draw_logo(canvas, cx, cy - px(6), px(40), style=n),
+                        height=84)
+            tile.set_selected(name == ui["icon"])
+            tiles.append(tile)
+        grid_of(grid, tiles, 4)
+        row = tk.Frame(icon.body, bg=T.SURFACE)
+        row.pack(fill="x", pady=(px(12), 0))
+        Button(row, "Use my own image", app.choose_custom_icon, icon="folder").pack(side="left")
+        if ui["icon"] == "Custom":
+            Badge(row, "CUSTOM ICON IN USE", T.OK).pack(side="left", padx=px(10))
+        note(icon.body, "Pick an .ico, or a square .png up to 256 px. If the taskbar keeps the old icon, "
+                        "restart Ray Color. The program file's own icon in Explorer does not change.",
+             T.DIM).pack(fill="x", pady=(px(10), 0))
 
         behavior = self.card("Behavior", col=0)
         self.tray_var = tk.BooleanVar(value=ui["close_to_tray"])
@@ -1464,7 +1672,8 @@ class SettingsPage(Page):
         about = self.card("Safety and about", col=1)
         note(about.body, core.DISCLAIMER, T.MUTED, 10).pack(fill="x")
         note(about.body, "Ray Color does not read or write game memory, inject DLLs, hook DirectX or Vulkan, "
-                         "simulate input or modify game files. It is not a guarantee against anti-cheat action.",
+                         "simulate input or modify game files. Raising a game's priority on the Boost page is optional and off "
+                         "by default. Nothing here is a guarantee against anti-cheat action.",
              T.DIM).pack(fill="x", pady=(px(10), 0))
         label(about.body, f"Ray Color {core.APP_VERSION}", 10, T.TEXT, True).pack(fill="x", pady=(px(14), 0))
 
