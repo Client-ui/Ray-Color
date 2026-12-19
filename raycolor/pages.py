@@ -6,7 +6,7 @@ import sys
 import time
 import tkinter as tk
 
-from . import core, icons, sensitivity, stats, theme
+from . import core, hotkeys, icons, sensitivity, stats, theme
 from .core import (COLOR_DEFAULTS, COLOR_PRESETS, COLOR_RANGES, CROSS_PRESETS, CROSS_RANGES,
                    CROSS_ADVANCED, DEFAULT_CONFIG, SHAPES, SWATCHES, RES_PRESETS, ScalingControl,
                    VibranceControl, aspect_text, build_ramp, clamp, clock_text, draw_crosshair,
@@ -389,8 +389,17 @@ class CrosshairPage(Page):
         Button(more, "Locate", app.locate_crosshair, kind="ghost", small=True, icon="search").pack(side="left")
         Button(more, "Re-center", app.recenter_crosshair, kind="ghost", small=True, icon="crosshair").pack(side="left", padx=px(4))
         Button(more, "Randomize", app.randomize_crosshair, kind="ghost", small=True, icon="dice").pack(side="left")
-        note(preview.body, "Shortcut: Ctrl+Alt+X from anywhere. Shows over the desktop and windowed or "
-                           "borderless games, not exclusive fullscreen.", T.DIM).pack(fill="x", pady=(px(10), 0))
+        Button(more, "Undo", app.undo_crosshair, kind="ghost", small=True, icon="reset",
+               tip="Undo the last style, random roll or profile").pack(side="left", padx=px(4))
+        note(preview.body, f"Shortcut: {app.hotkey_text('crosshair')} from anywhere. Shows over the desktop and "
+                           "windowed or borderless games, not exclusive fullscreen.",
+             T.DIM).pack(fill="x", pady=(px(10), 0))
+        divider(preview.body, px(12))
+        self.only_games_var = tk.BooleanVar(value=app.config["automation"]["crosshair_only_in_games"])
+        Toggle(preview.body, "Only show it in my games", self.only_games_var,
+               lambda: app.set_crosshair_only_in_games(self.only_games_var.get()),
+               "Hides the crosshair on the desktop and in other apps. It appears when a game from "
+               "Games > Game rules is in front.").pack(fill="x")
 
         styles = self.card("Quick styles", "Start from a look, then tweak it.", col=0)
         grid = tk.Frame(styles.body, bg=T.SURFACE)
@@ -655,7 +664,7 @@ class ColorsPage(Page):
         Toggle(tune.body, "Apply my saved colors at launch", self.start_var,
                lambda: app.set_apply_on_start(self.start_var.get()),
                "Includes gamma, brightness, contrast, warmth and vibrance.").pack(fill="x", pady=(px(14), 0))
-        note(tune.body, "Emergency hotkey: Ctrl+Alt+R. Everything is undone when you exit. HDR, Night light, "
+        note(tune.body, f"Emergency hotkey: {app.hotkey_text('reset')}. Everything is undone when you exit. HDR, Night light, "
                         "f.lux or GPU software can override these.", T.DIM).pack(fill="x", pady=(px(10), 0))
 
         auto = app.config["automation"]
@@ -809,7 +818,7 @@ class GamesPage(Page):
         self.stretch_var = tk.BooleanVar(value=app.stretch.running)
         Toggle(stretch.body, "Enable screen stretch", self.stretch_var,
                lambda: app.toggle_stretch(self.stretch_var.get()),
-               "Ctrl+Alt+S from anywhere.").pack(fill="x", pady=(0, px(10)))
+               f"{app.hotkey_text('stretch')} from anywhere.").pack(fill="x", pady=(0, px(10)))
         self.diagram = StretchDiagram(stretch.body, (cfg["x"], cfg["y"]))
         self.diagram.pack(fill="x", pady=(0, px(8)))
         self.stretch_sliders = {}
@@ -823,6 +832,12 @@ class GamesPage(Page):
         grid.pack(fill="x")
         grid_of(grid, [Button(grid, name, lambda n=name: app.use_stretch_preset(n), small=True)
                        for name in core.STRETCH_PRESETS], 3)
+        divider(stretch.body, px(12))
+        self.compat_var = tk.BooleanVar(value=cfg["compat"])
+        Toggle(stretch.body, "Compatibility mode", self.compat_var,
+               lambda: app.set_stretch_compat(self.compat_var.get()),
+               "Use this if the screen goes black. Slower, needs Windows 10 version 2004 or newer. "
+               "Ray Color switches to it by itself when it sees a black picture.").pack(fill="x")
         self.stretch_note = note(stretch.body, "", T.DIM)
         self.stretch_note.pack(fill="x", pady=(px(12), 0))
 
@@ -833,7 +848,7 @@ class GamesPage(Page):
                      "game to borderless.",
                      "It is a picture: the mouse still works on the normal screen, which suits shooters that "
                      "use raw input. Your crosshair and this window stay sharp and on top, never stretched.",
-                     "Shortcut Ctrl+Alt+S. If Windows ever stops the stretch, it switches itself off instead "
+                     f"Shortcut {app.hotkey_text('stretch')}. If Windows ever stops the stretch, it switches itself off instead "
                      "of leaving the screen blank. Some anti-cheat systems dislike overlays; check your game's rules."):
             line = row_frame(how.body, pady=(0, px(6)))
             tk.Canvas(line, width=px(6), height=px(6), bg=T.SURFACE, highlightthickness=0).pack(
@@ -928,6 +943,7 @@ class GamesPage(Page):
     def refresh(self, source=None, animate=False, **_kw):
         app, cfg = self.app, self.app.config["stretch"]
         self.stretch_var.set(app.stretch.running)
+        self.compat_var.set(cfg["compat"])
         for key, slider in self.stretch_sliders.items():
             if source != key:
                 slider.set(cfg[key], animate)
@@ -937,7 +953,7 @@ class GamesPage(Page):
         elif app.stretch.error:
             self.stretch_note.config(text=app.stretch.error, fg=T.WARN)
         else:
-            self.stretch_note.config(text="Off. Turn it on with the switch or Ctrl+Alt+S.", fg=T.DIM)
+            self.stretch_note.config(text=f"Off. Turn it on with the switch or {self.app.hotkey_text('stretch')}.", fg=T.DIM)
 
     def refresh_rules(self, **_kw):
         app = self.app
@@ -1011,7 +1027,7 @@ class DisplayPage(Page):
         self.nat_value = self._stat(stats, "NATIVE")
         Button(mode.body, "Revert to native resolution", app.revert_resolution, kind="primary",
                icon="display").pack(fill="x", pady=(px(14), 0))
-        note(mode.body, "Emergency hotkey: Ctrl+Alt+N. It also puts scaling back.", T.DIM).pack(
+        note(mode.body, f"Emergency hotkey: {app.hotkey_text('native')}. It also puts scaling back.", T.DIM).pack(
             fill="x", pady=(px(8), 0))
 
         choose = self.card("Choose a resolution", col=0)
@@ -1226,7 +1242,7 @@ class BoostPage(Page):
         self.badge.pack()
         self.boost_var = tk.BooleanVar(value=app.boost.active)
         Toggle(main.body, "Game boost", self.boost_var, lambda: app.toggle_boost(self.boost_var.get()),
-               "Ctrl+Alt+B from anywhere. You can also tie it to a game in Games > Game rules.").pack(fill="x")
+               f"{app.hotkey_text('boost')} from anywhere. You can also tie it to a game in Games > Game rules.").pack(fill="x")
         divider(main.body, px(12))
         self.option_vars = {}
         for key, text, hint in self.OPTIONS:
@@ -1317,7 +1333,7 @@ class BoostPage(Page):
 # ================================================================ Profiles
 
 class ProfilesPage(Page):
-    title, subtitle = "Profiles", "Save crosshair and color setups, switch with Ctrl+Alt+P, share as a code."
+    title, subtitle = "Profiles", "Save crosshair and color setups, switch with the profile hotkey, share as a code."
 
     def build(self):
         app = self.app
@@ -1392,7 +1408,7 @@ class ProfilesPage(Page):
         Button(bottom, "", lambda: app.copy_profile_code(name), kind="ghost", small=True, icon="copy",
                tip="Copy share code").pack(side="left")
         if not app.is_builtin(name):
-            Button(bottom, "", lambda: app.delete_profile(name), kind="ghost", small=True, icon="trash",
+            Button(bottom, "", lambda: app.ask_delete_profile(name), kind="ghost", small=True, icon="trash",
                    tip="Delete").pack(side="left")
 
     def refresh(self, **_kw):
@@ -1647,6 +1663,11 @@ class SettingsPage(Page):
         Toggle(behavior.body, "Start with Windows", self.auto_var, self._autostart,
                "Adds a per-user startup entry. No administrator rights needed.").pack(fill="x")
         divider(behavior.body, px(12))
+        self.osd_var = tk.BooleanVar(value=ui["osd"])
+        Toggle(behavior.body, "Show shortcut notices on screen", self.osd_var,
+               lambda: app.set_osd(self.osd_var.get()),
+               "A small message over your game when you use a shortcut while Ray Color is in the background.").pack(fill="x")
+        divider(behavior.body, px(12))
         self.color_var = tk.BooleanVar(value=app.config["color"]["apply_on_start"])
         Toggle(behavior.body, "Apply saved colors at launch", self.color_var,
                lambda: app.set_apply_on_start(self.color_var.get())).pack(fill="x")
@@ -1659,13 +1680,29 @@ class SettingsPage(Page):
                        Button(grid, "Open folder", self._folder, icon="folder"),
                        Button(grid, "Reset settings", app.ask_reset_settings, kind="danger", icon="reset")], 2)
 
-        keys = self.card("Keyboard shortcuts", col=1)
-        for combo, text in app.HOTKEY_HELP:
+        self.backup_card = self.card("Automatic backups", "A copy of your settings is kept each time Ray Color "
+                                     "starts, and before an import or reset.", col=0)
+        self._fill_backups()
+
+        keys = self.card("Keyboard shortcuts", "Every shortcut is Ctrl+Alt plus a key you choose.", col=1)
+        self.key_selects = {}
+        for _ident, (name, text, _default) in hotkeys.ACTIONS.items():
             line = tk.Frame(keys.body, bg=T.SURFACE)
-            line.pack(fill="x", pady=px(6))
+            line.pack(fill="x", pady=px(4))
+            label(line, text, 10, T.MUTED).pack(side="left")
+            sel = Select(line, hotkeys.KEY_NAMES, app.config["hotkeys"][name],
+                         lambda key, n=name: self._set_key(n, key), width=96, height=32)
+            sel.pack(side="right")
+            self.key_selects[name] = sel
+            label(line, "Ctrl+Alt+", 9, T.DIM).pack(side="right", padx=(0, px(8)))
+        for combo, text in app.HOTKEY_HELP[-2:]:
+            line = tk.Frame(keys.body, bg=T.SURFACE)
+            line.pack(fill="x", pady=px(5))
             kbd(line, combo).pack(side="left")
             label(line, text, 10, T.MUTED).pack(side="left", padx=px(12))
-        note(keys.body, "If another program owns a shortcut, Ray Color says so in the status bar at launch. "
+        Button(keys.body, "Reset shortcuts", app.reset_hotkeys, kind="ghost", small=True,
+               icon="reset").pack(anchor="w", pady=(px(10), 0))
+        note(keys.body, "If another program owns a shortcut, Ray Color keeps the old one and tells you. "
                         "Windows may block global hotkeys while an app running as administrator has focus.",
              T.DIM).pack(fill="x", pady=(px(10), 0))
 
@@ -1680,7 +1717,7 @@ class SettingsPage(Page):
         trouble = self.card("Troubleshooting", col=1)
         for tip in ("Colors do not change: turn off HDR and check Night light, f.lux and GPU color settings. Remote desktop blocks gamma.",
                     "'Windows refused those values': use milder settings; Windows limits how far the ramp can move.",
-                    "Screen stuck on a bad mode: press Ctrl+Alt+N or wait for the countdown.",
+                    f"Screen stuck on a bad mode: press {app.hotkey_text('native')} or wait for the countdown.",
                     "Multiple monitors: color features act on the primary monitor."):
             note(trouble.body, "\u2022  " + tip, T.MUTED).pack(fill="x", pady=px(3))
 
@@ -1700,6 +1737,28 @@ class SettingsPage(Page):
     def _autostart(self):
         if not self.app.set_autostart(self.auto_var.get()):
             self.auto_var.set(core.autostart_enabled())
+
+    def _set_key(self, name, key):
+        error = self.app.set_hotkey(name, key)
+        if error:
+            self.key_selects[name].set(self.app.config["hotkeys"][name])
+            self.app.status(error, "warn")
+
+    def _fill_backups(self):
+        body = self.backup_card.body
+        for child in body.winfo_children():
+            child.destroy()
+        items = self.app.backup_list()
+        if not items:
+            note(body, "No backups yet. The first one appears the next time Ray Color starts.",
+                 T.DIM).pack(fill="x")
+            return
+        for text, path in items:
+            line = tk.Frame(body, bg=T.SURFACE)
+            line.pack(fill="x", pady=px(4))
+            label(line, text, 10, T.TEXT).pack(side="left")
+            Button(line, "Restore", lambda p=path: self.app.restore_backup(p), kind="ghost",
+                   small=True, icon="download").pack(side="right")
 
     def _folder(self):
         try:

@@ -10,6 +10,11 @@ The host window is a plain native window created through ctypes, exactly like Mi
 Magnification sample. An earlier version used a Tk window as the host; Tk repaints its own black
 client area over child windows, which is what produced a black screen.
 
+If the picture still comes out black on some PC (a driver, a remote session or a hybrid GPU can
+cause that), a self-check notices and switches to "compatibility mode": the same stretch drawn
+with plain GDI, with our own windows hidden from the capture through SetWindowDisplayAffinity
+(Windows 10 version 2004 or newer). It uses a little more CPU than the Magnification API.
+
 Every Windows call is checked. If anything fails, the stretch is torn down and the reason is
 reported instead of leaving a black overlay on the screen.
 
@@ -32,6 +37,9 @@ SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
 HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
 GA_ROOT = 2
+WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0, 0x11
+SRCCOPY, CAPTUREBLT, COLORONCOLOR = 0x00CC0020, 0x40000000, 3
+BLACK_CHECK_MS = 700          # when the self-check looks at the result
 MAX_FAILED_FRAMES = 30        # about half a second of failed updates, then we stop
 
 LRESULT = ctypes.c_ssize_t
@@ -77,6 +85,20 @@ class _Native:
         declare(user.SetWindowPos, B, W, W, I, I, I, I, U)
         declare(user.InvalidateRect, B, W, ctypes.c_void_p, B)
         declare(user.GetAncestor, W, W, U)
+        declare(user.GetDC, wintypes.HDC, W)
+        declare(user.ReleaseDC, I, W, wintypes.HDC)
+        declare(user.SetWindowDisplayAffinity, B, W, wintypes.DWORD)
+        gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+        D, O = wintypes.HDC, wintypes.HGDIOBJ
+        declare(gdi.StretchBlt, B, D, I, I, I, I, D, I, I, I, I, wintypes.DWORD)
+        declare(gdi.SetStretchBltMode, I, D, I)
+        declare(gdi.CreateCompatibleDC, D, D)
+        declare(gdi.CreateCompatibleBitmap, wintypes.HBITMAP, D, I, I)
+        declare(gdi.SelectObject, O, D, O)
+        declare(gdi.GetPixel, wintypes.DWORD, D, I, I)
+        declare(gdi.DeleteObject, B, O)
+        declare(gdi.DeleteDC, B, D)
+        self.gdi = gdi
         self.user, self.kernel = user, kernel
         self.instance = kernel.GetModuleHandleW(None)
 
@@ -112,8 +134,12 @@ class ScreenStretch:
 
     FRAME_MS = 16
 
-    def __init__(self, root, api, on_fail=None):
+    def __init__(self, root, api, on_fail=None, on_fallback=None):
         self.root, self.api = root, api
+        self.on_fallback = on_fallback   # called when the self-check switched to compatibility mode
+        self.compat = False
+        self.check_id = None
+        self.affinity = []
         self.on_fail = on_fail     # called (with the message) if a running stretch has to stop
         self.hwnd = self.mag = None
         self.lib = None
@@ -158,7 +184,7 @@ class ScreenStretch:
         except (OSError, tk.TclError):
             return None
 
-    def start(self, rect, sx, sy, exclude_ids=()):
+    def start(self, rect, sx, sy, exclude_ids=(), compat=False):
         """rect = (left, top, width, height) of the monitor to stretch. exclude_ids: Tk window
         ids (winfo_id) of windows that must not be stretched, like the crosshair overlay."""
         self.stop()
@@ -175,6 +201,7 @@ class ScreenStretch:
         self.rect = (left, top, width, height)
         self.factor = (clamp(sx, *STRETCH_RANGE) / 100.0, clamp(sy, *STRETCH_RANGE) / 100.0)
 
+        self.compat = bool(compat)
         host = user.CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             nat.CLASS_NAME, "Ray Color stretch", WS_POPUP, left, top, width, height,
@@ -186,6 +213,9 @@ class ScreenStretch:
             self.error = f"Could not make the stretch window layered (error {nat.error()})."
             user.DestroyWindow(host)
             return False
+        if self.compat:
+            roots = [h for h in (self._root_of(i) for i in exclude_ids if i) if h]
+            return self._start_compat(host, left, top, width, height, roots)
         mag = user.CreateWindowExW(0, "Magnifier", "RayColorStretch", WS_CHILD | WS_VISIBLE,
                                    0, 0, width, height, host, None, nat.instance, None)
         if not mag:
@@ -206,12 +236,148 @@ class ScreenStretch:
             self.stop()
             return False
         self._tick()
+        self.check_id = self.root.after(BLACK_CHECK_MS, self._check_black)
         return True
+
+    # ------------------------------------------------------------------ compatibility mode
+    def _start_compat(self, host, left, top, width, height, roots):
+        """roots: top-level handles of our own windows that must stay out of the picture."""
+        nat = native()
+        user = nat.user
+        self.hwnd, self.mag = host, None
+        self._failed = 0
+        self.exclude = list(roots)
+        user.SetWindowPos(host, HWND_TOPMOST, left, top, width, height, SWP_NOACTIVATE)
+        # the host must not appear in its own capture, or the picture would feed back into itself
+        if not user.SetWindowDisplayAffinity(host, WDA_EXCLUDEFROMCAPTURE):
+            self.error = ("Compatibility mode needs Windows 10 version 2004 or newer "
+                          f"(error {nat.error()}).")
+            self.stop()
+            return False
+        self.affinity = [host]
+        self._hide_ours_from_capture()
+        user.ShowWindow(host, SW_SHOWNOACTIVATE)
+        if not self._draw_compat():
+            self.error = f"Windows would not copy the screen (error {nat.error()})."
+            self.stop()
+            return False
+        self.after_id = self.root.after(self.FRAME_MS, self._tick_compat)
+        return True
+
+    def _hide_ours_from_capture(self):
+        """Our app and crosshair are drawn on top of the picture, so they are left out of it."""
+        user = native().user
+        for hwnd in self.exclude:
+            if hwnd not in self.affinity and user.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+                self.affinity.append(hwnd)
+
+    def _draw_compat(self):
+        nat = native()
+        left, top, width, height = self.source_rect()
+        dst_w, dst_h = self.rect[2], self.rect[3]
+        screen = nat.user.GetDC(None)
+        target = nat.user.GetDC(self.hwnd)
+        if not screen or not target:
+            if screen:
+                nat.user.ReleaseDC(None, screen)
+            if target:
+                nat.user.ReleaseDC(self.hwnd, target)
+            return False
+        try:
+            nat.gdi.SetStretchBltMode(target, COLORONCOLOR)
+            return bool(nat.gdi.StretchBlt(target, 0, 0, dst_w, dst_h, screen, left, top, width,
+                                           height, SRCCOPY | CAPTUREBLT))
+        finally:
+            nat.user.ReleaseDC(None, screen)
+            nat.user.ReleaseDC(self.hwnd, target)
+
+    def _tick_compat(self):
+        if not self.running:
+            return
+        if self._draw_compat():
+            self._failed = 0
+        else:
+            self._failed += 1
+            if self._failed >= MAX_FAILED_FRAMES:
+                self._fail(f"Windows stopped copying the screen (error {native().error()}).")
+                return
+        self.after_id = self.root.after(self.FRAME_MS, self._tick_compat)
+
+    # ------------------------------------------------------------------ black-screen self-check
+    def looks_black(self):
+        """Sample what is really on screen over the stretch. True when it is all black."""
+        nat = native()
+        left, top, width, height = self.rect
+        screen = nat.user.GetDC(None)
+        if not screen:
+            return False
+        small = nat.gdi.CreateCompatibleDC(screen)
+        bitmap = nat.gdi.CreateCompatibleBitmap(screen, 32, 18)
+        if not small or not bitmap:
+            if bitmap:
+                nat.gdi.DeleteObject(bitmap)
+            if small:
+                nat.gdi.DeleteDC(small)
+            nat.user.ReleaseDC(None, screen)
+            return False
+        old = nat.gdi.SelectObject(small, bitmap)
+        try:
+            nat.gdi.SetStretchBltMode(small, COLORONCOLOR)
+            if not nat.gdi.StretchBlt(small, 0, 0, 32, 18, screen, left, top, width, height,
+                                      SRCCOPY | CAPTUREBLT):
+                return False
+            for x in range(0, 32, 3):
+                for y in range(0, 18, 3):
+                    pixel = nat.gdi.GetPixel(small, x, y)
+                    if pixel != 0xFFFFFFFF and pixel & 0xFFFFFF > 0x050505:   # CLR_INVALID = failed
+                        return False
+            return True
+        finally:
+            nat.gdi.SelectObject(small, old)
+            nat.gdi.DeleteObject(bitmap)
+            nat.gdi.DeleteDC(small)
+            nat.user.ReleaseDC(None, screen)
+
+    def _check_black(self):
+        self.check_id = None
+        if not self.running or self.compat:
+            return
+        try:
+            black = self.looks_black()
+        except OSError:
+            return
+        if not black:
+            return
+        rect, factor, exclude = self.rect, self.factor, list(self.exclude[1:])
+        self.stop()
+        if self._restart_compat(rect, factor, exclude):
+            if self.on_fallback:
+                self.on_fallback("The stretch came out black, so Ray Color switched to compatibility mode.")
+        else:
+            self._fail(self.error or "The stretch came out black and compatibility mode failed too.")
+
+    def _restart_compat(self, rect, factor, roots):
+        nat = native()
+        user = nat.user
+        left, top, width, height = rect
+        self.rect, self.factor, self.compat = rect, factor, True
+        host = user.CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            nat.CLASS_NAME, "Ray Color stretch", WS_POPUP, left, top, width, height,
+            None, None, nat.instance, None)
+        if not host:
+            self.error = f"Windows would not create the stretch window (error {nat.error()})."
+            return False
+        if not user.SetLayeredWindowAttributes(host, 0, 255, LWA_ALPHA):
+            user.DestroyWindow(host)
+            self.error = f"Could not make the stretch window layered (error {nat.error()})."
+            return False
+        return self._start_compat(host, left, top, width, height, roots)
 
     # ------------------------------------------------------------------ updates
     def set_factor(self, sx, sy):
         self.factor = (clamp(sx, *STRETCH_RANGE) / 100.0, clamp(sy, *STRETCH_RANGE) / 100.0)
-        if self.running:
+        if self.running and not self.compat:
             problem = self._apply_transform() or self._apply_source()
             if problem:
                 self._fail(problem)
@@ -246,8 +412,14 @@ class ScreenStretch:
 
     def refresh_exclusions(self, exclude_ids):
         """Call when the crosshair overlay is created or destroyed."""
-        if self.running:
-            self.exclude = [self.hwnd] + [h for h in (self._root_of(i) for i in exclude_ids if i) if h]
+        if not self.running:
+            return
+        roots = [h for h in (self._root_of(i) for i in exclude_ids if i) if h]
+        if self.compat:
+            self.exclude = roots
+            self._hide_ours_from_capture()
+        else:
+            self.exclude = [self.hwnd] + roots
             self._apply_filter()
 
     def _tick(self):
@@ -278,6 +450,21 @@ class ScreenStretch:
             self.on_fail(message)
 
     def stop(self):
+        if self.check_id:
+            try:
+                self.root.after_cancel(self.check_id)
+            except tk.TclError:
+                pass
+            self.check_id = None
+        if self.affinity:
+            try:
+                user = native().user
+                for hwnd in self.affinity:
+                    if hwnd != self.hwnd:
+                        user.SetWindowDisplayAffinity(hwnd, WDA_NONE)   # show up in captures again
+            except OSError:
+                pass
+            self.affinity = []
         if self.after_id:
             try:
                 self.root.after_cancel(self.after_id)

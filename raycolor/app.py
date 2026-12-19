@@ -2,6 +2,7 @@
 
 import atexit
 import queue
+import re
 import random
 import os
 import sys
@@ -9,7 +10,8 @@ import time
 import tkinter as tk
 from tkinter import filedialog
 
-from . import core, icons, theme
+from . import core, hotkeys, icons, theme
+from .backups import backup_config, keep_unreadable, label as backup_label, list_backups
 from .boost import GameBoost, LoadMeter, close_app, heavy_apps
 from .core import (APP_NAME, APP_VERSION, BUILTIN_PROFILES, COLOR_DEFAULTS, COLOR_PRESETS,
                    BOOST_MARKER_PATH, CONFIG_PATH, CROSS_PRESETS, DISPLAY_MARKER_PATH, ICON_DIR, RECOVERY_PATH, SHAPES,
@@ -18,14 +20,14 @@ from .core import (APP_NAME, APP_VERSION, BUILTIN_PROFILES, COLOR_DEFAULTS, COLO
                    linear_ramp, merge_config, parse_clock, percent_from_level,
                    profile_from_config, read_json, resource_path, valid_profile_name,
                    valid_ramp, write_json)
-from .overlays import (CommandPalette, Dialog, EyeDropper, TestPattern, Toast, PATTERNS)
+from .overlays import (CommandPalette, Dialog, EyeDropper, Osd, TestPattern, Toast, PATTERNS)
 from .stretch import ScreenStretch
 from .stats import add_playtime
 from .trainers import TrainerWindow
 from .theme import (T, animate, draw_icon, draw_logo, ease_back, font, gradient_h, gradient_v,
                     init_fonts, init_scale,
                     mix, px, rrect, set_accent, set_animations)
-from .widgets import Badge, Button, Card, Toggle, kbd, label, Tooltip
+from .widgets import Badge, Button, Card, Toggle, kbd, label, note, Tooltip
 from .pages import PAGE_ORDER, make_page
 
 STATUS_LEVEL = {"info": "MUTED", "ok": "OK", "warn": "WARN", "error": "ERROR"}
@@ -39,14 +41,27 @@ class NavItem(tk.Canvas):
                          cursor="hand2", takefocus=1)
         self.name, self.icon, self.command, self.shortcut = name, icon, command, shortcut
         self.active, self.hot, self.dot, self.focused = 0.0, 0.0, None, False
+        self.compact = False
+        self.tip = Tooltip(self, "")           # filled in only while the sidebar shows icons alone
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<Enter>", lambda _e: self._anim("hot", 1.0))
         self.bind("<Leave>", lambda _e: self._anim("hot", 0.0))
         self.bind("<Button-1>", lambda _e: (self.focus_set(), command()))
         self.bind("<space>", lambda _e: command())
         self.bind("<Return>", lambda _e: command())
+        self.bind("<Down>", lambda _e: self._step(1))
+        self.bind("<Up>", lambda _e: self._step(-1))
         self.bind("<FocusIn>", lambda _e: self._focus(True))
         self.bind("<FocusOut>", lambda _e: self._focus(False))
+
+    def _step(self, delta):
+        """Arrow keys move through the sidebar and open each page as they go."""
+        siblings = [w for w in self.master.winfo_children() if isinstance(w, NavItem)]
+        index = siblings.index(self) + delta
+        if 0 <= index < len(siblings):
+            siblings[index].focus_set()
+            siblings[index].command()
+        return "break"
 
     def _focus(self, flag):
         self.focused = flag
@@ -70,7 +85,7 @@ class NavItem(tk.Canvas):
 
     def redraw(self):
         self.delete("all")
-        w, h = max(self.winfo_width(), 20), px(46)
+        w, h = max(self.winfo_width(), 20), max(self.winfo_height(), px(30))
         a, hot = self.active, self.hot
         # active page: a solid accent-gradient pill with dark text; hover: a soft pill
         if hot > 0.01 and a < 0.5:
@@ -82,6 +97,11 @@ class NavItem(tk.Canvas):
         if self.focused:
             rrect(self, px(2), 2, w - px(2), h - 2, (h - 4) / 2, fill="", outline=T.A1, width=2)
         color = mix(mix(T.DIM, T.TEXT, hot), T.ON, a)
+        if self.compact:
+            draw_icon(self, self.icon, w / 2, h / 2, px(8.5), color)
+            if self.dot:
+                self.create_oval(w - px(18), px(8), w - px(10), px(16), fill=self.dot, outline="")
+            return
         draw_icon(self, self.icon, px(30), h / 2, px(8.5), color)
         self.create_text(px(54), h / 2 + 0.5, text=self.name, anchor="w", fill=color,
                          font=font(11, True))
@@ -91,19 +111,33 @@ class NavItem(tk.Canvas):
 
 
 class RayColorApp:
-    HOTKEYS = {1: (ord("X"), "Ctrl+Alt+X"), 2: (ord("R"), "Ctrl+Alt+R"),
-               3: (ord("N"), "Ctrl+Alt+N"), 4: (ord("P"), "Ctrl+Alt+P"),
-               5: (0x21, "Ctrl+Alt+PgUp"), 6: (0x22, "Ctrl+Alt+PgDn"), 7: (ord("H"), "Ctrl+Alt+H"),
-               8: (ord("S"), "Ctrl+Alt+S"), 9: (ord("B"), "Ctrl+Alt+B")}
-    HOTKEY_HELP = (
-        ("Ctrl+Alt+X", "Toggle the crosshair"), ("Ctrl+Alt+R", "Reset display colors"),
-        ("Ctrl+Alt+N", "Back to native resolution"), ("Ctrl+Alt+P", "Next profile"),
-        ("Ctrl+Alt+PgUp / PgDn", "Brightness up / down"), ("Ctrl+Alt+H", "Show or hide this window"), ("Ctrl+Alt+S", "Toggle screen stretch"), ("Ctrl+Alt+B", "Toggle game boost"),
-        ("Ctrl+K", "Search commands (in this window)"), ("F8", "Toggle the crosshair (in this window)"))
+    @property
+    def HOTKEYS(self):
+        return hotkeys.bindings(self.config["hotkeys"])
+
+    def hotkey_text(self, name):
+        return hotkeys.text(self.config["hotkeys"], name)
+
+    @property
+    def HOTKEY_HELP(self):
+        k = self.config["hotkeys"]
+        rows = [(f"Ctrl+Alt+{k['crosshair']}", "Toggle the crosshair"),
+                (f"Ctrl+Alt+{k['reset']}", "Reset display colors"),
+                (f"Ctrl+Alt+{k['native']}", "Back to native resolution"),
+                (f"Ctrl+Alt+{k['profile']}", "Next profile"),
+                (f"Ctrl+Alt+{k['bright_up']} / {k['bright_down']}", "Brightness up / down"),
+                (f"Ctrl+Alt+{k['window']}", "Show or hide this window"),
+                (f"Ctrl+Alt+{k['stretch']}", "Toggle screen stretch"),
+                (f"Ctrl+Alt+{k['boost']}", "Toggle game boost")]
+        return tuple(rows) + (("Ctrl+K", "Search commands (in this window)"),
+                              ("F8", "Toggle the crosshair (in this window)"))
 
     def __init__(self, root, api, start_hidden=False):
         self.root, self.api = root, api
-        self.config = merge_config(read_json(CONFIG_PATH))
+        backup_config(CONFIG_PATH, core.BACKUP_DIR)   # keep a copy of last session's settings
+        loaded = read_json(CONFIG_PATH)
+        self.unreadable_copy = keep_unreadable(CONFIG_PATH) if loaded is None else None
+        self.config = merge_config(loaded)
         init_scale(root, self.config["ui"]["zoom"])
         init_fonts(root)
         set_accent(self.config["ui"]["accent"], self.config["ui"]["surface"])
@@ -122,7 +156,8 @@ class RayColorApp:
         self.night_active, self.night_snapshot = False, None
         self.recovered = False
         self.test_window = None
-        self.stretch = ScreenStretch(root, api, on_fail=self._stretch_failed)
+        self.stretch = ScreenStretch(root, api, on_fail=self._stretch_failed,
+                                     on_fallback=self._stretch_fell_back)
         self.rule_active = None
         self._image_cache = {}
         self.boost = GameBoost(BOOST_MARKER_PATH)
@@ -135,10 +170,13 @@ class RayColorApp:
         self._load_original_ramp()
         self._probe_vibrance()
         self.toast_box = Toast(root)
+        self._last_toast = None
+        self.osd = Osd(root, api, lambda: self.overlay_monitor()[1], self._osd_changed)
         self.palette = CommandPalette(self)
         self._build_shell()
 
         failed = api.start_hotkeys(self.HOTKEYS, self.events)
+        root.bind("<Configure>", self._on_root_configure, add="+")
         root.bind("<F8>", lambda _e: self.toggle_crosshair())
         root.bind("<Control-k>", lambda _e: self.palette.toggle())
         for number, name in enumerate(PAGE_ORDER, 1):
@@ -148,6 +186,8 @@ class RayColorApp:
         atexit.register(self.cleanup)
         if failed:
             self.status("Hotkey already used by another app: " + ", ".join(failed), "warn")
+        if self.unreadable_copy:
+            self.status(f"Your settings file could not be read. A copy was kept as {self.unreadable_copy.name}.", "warn")
         if self.recovered:
             self.status("Restored display colors left over from the previous session.", "ok")
         if self.boost_recovered:
@@ -164,8 +204,13 @@ class RayColorApp:
             self.icon_file(), APP_NAME,
             lambda: self.events.put(10), lambda: self.events.put(11),
             [("Toggle crosshair", lambda: self.events.put(1)),
-             ("Reset display colors", lambda: self.events.put(2))])
+             ("Reset display colors", lambda: self.events.put(2)),
+             ("Next profile", lambda: self.events.put(4)),
+             ("Toggle screen stretch", lambda: self.events.put(8)),
+             ("Toggle game boost", lambda: self.events.put(9))])
         self.log("Ray Color started.", "info")
+        if not self.config["ui"]["welcomed"] and not start_hidden:
+            root.after(700, self._welcome)
         self._poll_events()
         self._keep_overlay()
         self._second_tick()
@@ -194,6 +239,8 @@ class RayColorApp:
 
     def status(self, message, level="info", toast=False):
         self.status_label.configure(text=message)
+        if toast:
+            self._last_toast = (message, level)
         before = getattr(T, STATUS_LEVEL[self.status_level])
         after = getattr(T, STATUS_LEVEL[level])
         self.status_level = level
@@ -215,24 +262,117 @@ class RayColorApp:
             self.toast_box.show(message, level)
 
     def toast(self, message, level="ok"):
+        self._last_toast = (message, level)
         self.toast_box.show(message, level)
 
     # ------------------------------------------------------------ shell
+    def _saved_geometry(self, default_w, default_h, screen_w, screen_h):
+        """The window size and place from last time, if it still fits on a connected monitor."""
+        match = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", self.config["ui"]["geometry"])
+        if not match:
+            return None
+        w, h, x, y = (int(v) for v in match.groups())
+        w, h = max(px(760), min(w, screen_w - 20)), max(px(520), min(h, screen_h - 50))
+        corner = (x + 80, y + 40)       # the title area must be reachable on some monitor
+        if not any(mx <= corner[0] < mx + mw and my <= corner[1] < my + mh
+                   for mx, my, mw, mh, _p in self.api.monitors()):
+            return f"{w}x{h}"
+        return f"{w}x{h}+{x}+{y}"
+
+    def _remember_geometry(self):
+        try:
+            if self.root.state() == "normal":
+                self.config["ui"]["geometry"] = self.root.geometry()
+        except tk.TclError:
+            pass
+
+    def _want_compact(self):
+        width = self.root.winfo_width()
+        return 1 < width < px(1080)
+
+    def _check_compact(self):
+        self._compact_job = None
+        if self.closed:
+            return
+        want = self._want_compact()
+        if want != self.compact:
+            self._apply_compact(want)
+        self._fit_nav()
+
+    def _fit_nav(self):
+        """On a short window (a 768 px laptop at 125% scaling, say) shrink the sidebar rows, and
+        as a last resort hide the bottom cards, so every page stays reachable."""
+        height = self.root.winfo_height()
+        if height <= 1 or not self.nav:
+            return
+        count = len(self.nav)
+        base = px(105) + px(44)                          # logo block and the status bar
+        if self.compact:
+            row = int((height - base) / count) - 4
+        else:
+            heads = px(80)
+            with_bottom = int((height - base - heads - self.side_bottom.winfo_reqheight()) / count) - 4
+            show = with_bottom >= px(34)
+            if show != self._bottom_shown:
+                self._bottom_shown = show
+                if show:
+                    self.side_bottom.pack(side="bottom", fill="x", padx=px(12), pady=(0, px(14)))
+                else:
+                    self.side_bottom.pack_forget()
+            row = with_bottom if show else int((height - base - heads) / count) - 4
+        row = max(px(34), min(px(50), row))
+        for item in self.nav.values():
+            if int(item.cget("height")) != row:
+                item.configure(height=row)
+
+    def _on_root_configure(self, event):
+        if event.widget is not self.root:
+            return
+        if getattr(self, "_compact_job", None):
+            self.root.after_cancel(self._compact_job)
+        self._compact_job = self.root.after(120, self._check_compact)
+
+    def _apply_compact(self, flag):
+        """A narrow window gets an icon-only sidebar so the pages keep their room."""
+        self.compact = flag
+        self.side.configure(width=px(84) if flag else px(268))
+        if flag:
+            self.brand_words.pack_forget()
+            self.side_bottom.pack_forget()
+            self._bottom_shown = False
+            for widget in self.nav_sections:
+                widget.pack_forget()
+        else:
+            self.brand_words.pack(side="left", padx=px(12))
+            self.side_bottom.pack(side="bottom", fill="x", padx=px(12), pady=(0, px(14)))
+            self._bottom_shown = True
+        if not flag:
+            for widget, before in self.nav_sections_order:
+                widget.pack(fill="x", padx=px(16), pady=(px(20), px(6)), before=before)
+        for item in self.nav.values():
+            item.compact = flag
+            item.tip.text = f"{item.name}  ({item.shortcut})" if flag else ""
+            item.redraw()
+        self._fit_nav()
+
     def _build_shell(self):
         root = self.root
+        self.compact = False
+        self._bottom_shown = True
         root.title(APP_NAME)
         root.configure(bg=T.BG)
         self._apply_window_icon()
         if not getattr(self, "sized", False):
             screen_w, screen_h = self.api.screen_size()
             width, height = min(px(1280), screen_w - 40), min(px(840), screen_h - 90)
-            root.geometry(f"{width}x{height}")
-            root.minsize(min(px(920), width), min(px(560), height))
+            root.geometry(self._saved_geometry(width, height, screen_w, screen_h)
+                          or f"{width}x{height}")
+            root.minsize(min(px(760), width), min(px(520), height))
             self.sized = True
         self.shell = shell = tk.Frame(root, bg=T.BG)
         shell.pack(fill="both", expand=True)
 
-        side = tk.Frame(shell, bg=T.SIDEBAR, width=px(268))
+        side = self.side = tk.Frame(shell, bg=T.SIDEBAR, width=px(268))
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         tk.Frame(shell, bg=T.HAIR, width=1).pack(side="left", fill="y")
@@ -241,7 +381,7 @@ class RayColorApp:
         logo = tk.Canvas(brand, width=px(48), height=px(48), bg=T.SIDEBAR, highlightthickness=0)
         logo.pack(side="left")
         draw_logo(logo, px(24), px(24), px(46))
-        words = tk.Frame(brand, bg=T.SIDEBAR)
+        words = self.brand_words = tk.Frame(brand, bg=T.SIDEBAR)
         words.pack(side="left", padx=px(12))
         label(words, "Ray Color", 17, T.TEXT, True).pack(fill="x")
         label(words, "Display studio", 9, T.DIM).pack(fill="x")
@@ -253,19 +393,24 @@ class RayColorApp:
                  "Display": "display", "Games": "bolt", "Boost": "gauge", "Profiles": "profiles",
                  "Tools": "tools", "Settings": "settings"}
         sections = {"Crosshair": "CUSTOMIZE", "Tools": "SYSTEM"}
+        self.nav_sections, self.nav_sections_order = [], []
         for number, name in enumerate(PAGE_ORDER, 1):
+            heading = None
             if name in sections:
-                label(nav_box, sections[name], 8, T.DIM, True).pack(
-                    fill="x", padx=px(16), pady=(px(20), px(6)))
+                heading = label(nav_box, sections[name], 8, T.DIM, True)
+                heading.pack(fill="x", padx=px(16), pady=(px(20), px(6)))
+                self.nav_sections.append(heading)
             item = NavItem(nav_box, name, icons[name], lambda n=name: self.go(n), f"Ctrl+{number}")
             item.pack(fill="x", pady=2)
             self.nav[name] = item
+            if heading is not None:
+                self.nav_sections_order.append((heading, item))
 
-        bottom = tk.Frame(side, bg=T.SIDEBAR)
+        bottom = self.side_bottom = tk.Frame(side, bg=T.SIDEBAR)
         bottom.pack(side="bottom", fill="x", padx=px(12), pady=(0, px(14)))
         label(bottom, f"v{APP_VERSION}  ·  Ctrl+K search", 8, T.DIM).pack(
             fill="x", padx=px(4), pady=(px(10), 0))
-        Button(bottom, "Reset everything", self.reset_all, kind="secondary", icon="reset",
+        Button(bottom, "Undo display changes", self.reset_all, kind="secondary", icon="reset",
                small=True).pack(fill="x", pady=(px(8), 0))
         quick = Card(bottom, pad=16, radius=22)
         quick.pack(fill="x")
@@ -287,7 +432,7 @@ class RayColorApp:
         titles = tk.Frame(top, bg=T.BG)
         self.title_label = label(titles, "", 32, T.TEXT, True)
         self.title_label.pack(fill="x")
-        self.subtitle_label = label(titles, "", 11, T.MUTED)
+        self.subtitle_label = note(titles, "", T.MUTED, 11)    # wraps instead of being cut off
         self.subtitle_label.pack(fill="x")
         quit_button = Button(top, "", self.quit_app, kind="ghost", icon="power", small=True,
                              tip="Quit and undo every change")
@@ -306,7 +451,8 @@ class RayColorApp:
         self.status_dot = tk.Canvas(line, width=px(12), height=px(12), bg=T.SIDEBAR,
                                     highlightthickness=0)
         self.status_dot.pack(side="left", padx=(0, px(10)))
-        for text, tip in (("Ctrl+Alt+R", "reset colors"), ("Ctrl+Alt+X", "crosshair")):
+        for text, tip in ((self.hotkey_text("reset"), "reset colors"),
+                          (self.hotkey_text("crosshair"), "crosshair")):
             tk.Label(line, text=tip, bg=T.SIDEBAR, fg=T.DIM, font=font(8)).pack(side="right",
                                                                                 padx=(px(4), 0))
             kbd(line, text).pack(side="right", padx=(px(10), 0))
@@ -368,7 +514,7 @@ class RayColorApp:
     def _sync_cross_widgets(self):
         on = self.crosshair_on
         self.cross_var.set(on)
-        self.quick_state.configure(text="On · Ctrl+Alt+X" if on else "Off · Ctrl+Alt+X",
+        self.quick_state.configure(text=f"{'On' if on else 'Off'} · {self.hotkey_text('crosshair')}",
                                   fg=T.OK if on else T.MUTED)
         self.nav["Crosshair"].set_dot(T.OK if on else None)
         self._update_header_badge()
@@ -450,9 +596,10 @@ class RayColorApp:
             ("Re-center crosshair", "Crosshair", "crosshair", self.recenter_crosshair),
             ("Locate crosshair", "Crosshair", "search", self.locate_crosshair),
             ("Reset display colors", "Colors", "reset", self.reset_colors),
-            ("Reset everything", "Panic", "reset", self.reset_all),
+            ("Undo display changes", "Panic", "reset", self.reset_all),
             ("Revert to native resolution", "Display", "display", self.revert_resolution),
             ("Toggle screen stretch", "Games", "bolt", self.toggle_stretch),
+            ("Undo crosshair change", "Crosshair", "reset", self.undo_crosshair),
             ("Toggle game boost", "Boost", "gauge", self.toggle_boost),
             ("Reaction time test", "Tools", "bolt", lambda: self.open_trainer("reaction")),
             ("Click speed test", "Tools", "bolt", lambda: self.open_trainer("cps")),
@@ -479,17 +626,9 @@ class RayColorApp:
     def toggle_crosshair(self):
         self.crosshair_on = not self.crosshair_on
         if self.crosshair_on:
-            previous = self.api.foreground_window()
-            self._ensure_overlay()
-            self.draw_overlay()
-            self.overlay.deiconify()
-            self.overlay.update_idletasks()
-            ok = self._style_overlay()
-            self.stretch.refresh_exclusions(self._overlay_ids())
-            self.api.focus_window(previous)
-            if not ok:
-                self.status("Windows would not make the crosshair click-through. See "
-                            "'Crosshair not showing?' on the Crosshair page.", "warn")
+            self._show_overlay()
+            self._gate_hidden = False
+            self._sync_crosshair_visibility()
         elif self.overlay is not None:
             self.overlay.withdraw()
         self.config["crosshair"]["enabled"] = self.crosshair_on
@@ -500,6 +639,53 @@ class RayColorApp:
         if on or not self.status_label["text"].startswith("Windows would not"):
             self.status(f"Crosshair {'on' if on else 'off'}.", "ok" if on else "info",
                         toast=True)
+
+    def _show_overlay(self):
+        previous = self.api.foreground_window()
+        self._ensure_overlay()
+        self.draw_overlay()
+        self.overlay.deiconify()
+        self.overlay.update_idletasks()
+        ok = self._style_overlay()
+        self.stretch.refresh_exclusions(self._overlay_ids())
+        self.api.focus_window(previous)
+        if not ok:
+            self.status("Windows would not make the crosshair click-through. See "
+                        "'Crosshair not showing?' on the Crosshair page.", "warn")
+
+    def _sync_crosshair_visibility(self):
+        """'Only in my games': hide the crosshair unless a game from the rules is in front.
+        crosshair_on keeps meaning 'the user wants it'; only the window is shown or hidden."""
+        if not self.crosshair_on or self.overlay is None:
+            return
+        hidden = getattr(self, "_gate_hidden", False)
+        if not self.config["automation"]["crosshair_only_in_games"]:
+            want = True
+        else:
+            front = self.api.foreground_exe()
+            if not front or front in self._own_exes():
+                return  # unknown, or Ray Color itself: keep what is showing now
+            want = any(r["exe"] == front for r in self.config["rules"])
+        if want and hidden:
+            self._gate_hidden = False
+            self._show_overlay()
+        elif not want and not hidden:
+            self._gate_hidden = True
+            self.overlay.withdraw()
+
+    def set_osd(self, flag):
+        self.config["ui"]["osd"] = bool(flag)
+        self.schedule_save()
+        if flag:
+            self.osd.show("Shortcut notices are on")
+        else:
+            self.osd.hide()
+
+    def set_crosshair_only_in_games(self, flag):
+        self.config["automation"]["crosshair_only_in_games"] = bool(flag)
+        self.schedule_save()
+        self._sync_crosshair_visibility()
+        self.emit("automation")
 
     def set_cross(self, key, value, quiet=True):
         self.config["crosshair"][key] = value
@@ -518,6 +704,7 @@ class RayColorApp:
         self.schedule_save()
 
     def use_cross_preset(self, name):
+        self.remember_crosshair()
         self.config["crosshair"].update(CROSS_PRESETS[name])
         self.config["ui"]["active_profile"] = ""
         self.draw_overlay()
@@ -525,7 +712,27 @@ class RayColorApp:
         self.emit("crosshair", animate=True)
         self.status(f"Crosshair style: {name}.", "ok")
 
+    def remember_crosshair(self):
+        """Keep the crosshair as it is, so a style, a random roll or a profile can be undone."""
+        self._cross_undo = dict(self.config["crosshair"])
+
+    def undo_crosshair(self):
+        saved = getattr(self, "_cross_undo", None)
+        if not saved:
+            self.status("Nothing to undo yet.", "info")
+            return
+        current = dict(self.config["crosshair"])
+        keep = {k: current[k] for k in ("enabled",)}
+        self.config["crosshair"].update(saved)
+        self.config["crosshair"].update(keep)
+        self._cross_undo = current          # undo again to redo
+        self.draw_overlay()
+        self.schedule_save()
+        self.emit("crosshair", animate=True)
+        self.status("Crosshair change undone.", "ok", toast=True)
+
     def randomize_crosshair(self):
+        self.remember_crosshair()
         cfg = self.config["crosshair"]
         shape = random.choice(SHAPES)
         cfg.update(shape=shape, size=random.randint(4, 16), thickness=random.randint(1, 4),
@@ -711,6 +918,8 @@ class RayColorApp:
         profile = self.get_profile(name)
         if not profile:
             return
+        if not quiet:
+            self.remember_crosshair()
         self.config["crosshair"].update(profile["crosshair"])
         self.config["color"].update(profile["color"])
         self.config["ui"]["active_profile"] = name
@@ -724,6 +933,12 @@ class RayColorApp:
         self.emit("profiles")
         if not quiet:
             self.status(f"Profile applied: {name}.", "ok", toast=True)
+
+    def ask_delete_profile(self, name):
+        Dialog(self.root, f"Delete \"{name}\"?", "This profile is removed from this PC. Copy its share "
+               "code first if you may want it back.", [
+                   ("Cancel", "secondary", None),
+                   ("Delete", "danger", lambda: self.delete_profile(name))], icon="reset")
 
     def delete_profile(self, name):
         if name in self.config["profiles"]:
@@ -795,8 +1010,11 @@ class RayColorApp:
             self.status("That file is not a Ray Color settings file.", "warn")
             return
         enabled = self.config["crosshair"]["enabled"]
+        old_keys = self.config["hotkeys"]
+        backup_config(CONFIG_PATH, core.BACKUP_DIR)
         self.config = merge_config(data)
         self.config["crosshair"]["enabled"] = enabled
+        self._rebind_hotkeys(old_keys)
         set_accent(self.config["ui"]["accent"], self.config["ui"]["surface"])
         self.save()
         self.apply_colors()
@@ -804,6 +1022,73 @@ class RayColorApp:
         self.draw_overlay()
         self.rebuild("Settings")
         self.status("Settings imported.", "ok", toast=True)
+
+    def _rebind_hotkeys(self, old_keys):
+        """After the config was replaced: register the new shortcuts, or keep the old ones."""
+        if self.config["hotkeys"] == old_keys:
+            return
+        self.api.stop_hotkeys()
+        if self.api.start_hotkeys(self.HOTKEYS, self.events):
+            self.config["hotkeys"] = old_keys
+            self.api.stop_hotkeys()
+            self.api.start_hotkeys(self.HOTKEYS, self.events)
+
+    def set_hotkey(self, name, key):
+        """Rebind one shortcut. Returns an error text, or None when it worked."""
+        old = dict(self.config["hotkeys"])
+        if key not in hotkeys.KEYS:
+            return "That key can't be used."
+        clash = hotkeys.conflict(old, name, key)
+        if clash:
+            return f"Ctrl+Alt+{key} is already used for: {clash}."
+        if old[name] == key:
+            return None
+        new = dict(old, **{name: key})
+        self.api.stop_hotkeys()
+        failed = self.api.start_hotkeys(hotkeys.bindings(new), self.events)
+        if failed:   # another app owns it: put everything back
+            self.api.stop_hotkeys()
+            self.api.start_hotkeys(hotkeys.bindings(old), self.events)
+            return f"Windows says another app already uses Ctrl+Alt+{key}."
+        self.config["hotkeys"] = new
+        self.save()
+        self.root.after(30, lambda: self.rebuild("Settings"))   # not while the dropdown is closing
+        self.status(f"Shortcut changed to Ctrl+Alt+{key}.", "ok", toast=True)
+        return None
+
+    def reset_hotkeys(self):
+        self.api.stop_hotkeys()
+        failed = self.api.start_hotkeys(hotkeys.bindings(hotkeys.defaults()), self.events)
+        self.config["hotkeys"] = hotkeys.defaults()
+        self.save()
+        self.rebuild("Settings")
+        if failed:
+            self.status("Hotkey already used by another app: " + ", ".join(failed), "warn")
+        else:
+            self.status("Shortcuts are back to the defaults.", "ok", toast=True)
+
+    def backup_list(self):
+        return [(backup_label(p), p) for p in list_backups(core.BACKUP_DIR)]
+
+    def restore_backup(self, path):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            self.status("That backup could not be read.", "warn")
+            return
+        self.save()
+        backup_config(CONFIG_PATH, core.BACKUP_DIR)   # so restoring can be undone too
+        enabled = self.config["crosshair"]["enabled"]
+        old_keys = self.config["hotkeys"]
+        self.config = merge_config(data)
+        self.config["crosshair"]["enabled"] = enabled
+        self._rebind_hotkeys(old_keys)
+        set_accent(self.config["ui"]["accent"], self.config["ui"]["surface"])
+        self.save()
+        self.apply_colors()
+        self.apply_vibrance()
+        self.draw_overlay()
+        self.rebuild("Settings")
+        self.status("Settings restored from backup.", "ok", toast=True)
 
     def ask_reset_settings(self):
         Dialog(self.root, "Reset all settings?",
@@ -815,8 +1100,11 @@ class RayColorApp:
     def reset_settings(self):
         self.reset_all()
         enabled = self.crosshair_on
+        old_keys = self.config["hotkeys"]
+        backup_config(CONFIG_PATH, core.BACKUP_DIR)
         self.config = merge_config(None)
         self.config["crosshair"]["enabled"] = enabled
+        self._rebind_hotkeys(old_keys)
         set_accent(self.config["ui"]["accent"], self.config["ui"]["surface"])
         self._apply_animation_pref()
         self.save()
@@ -954,7 +1242,7 @@ class RayColorApp:
         self.emit("display")
         if ok:
             self.status(("Stretched scaling on. " if want else "Stretched scaling off. ")
-                        + "Ctrl+Alt+N puts everything back.", "ok")
+                        + f"{self.hotkey_text('native')} puts everything back.", "ok")
         else:
             self.status(message, "warn")
 
@@ -1192,7 +1480,9 @@ class RayColorApp:
             self.toggle_stretch(False)
         if self.resolution_changed or self.api.scaling.changed:
             self.revert_resolution()
-        self.status("Everything is back to normal.", "ok", toast=True)
+        if self.boost.active:
+            self.toggle_boost(False, quiet=True)
+        self.status("Colors, stretch, resolution and boost are back to normal.", "ok", toast=True)
 
     # ------------------------------------------------------------ custom crosshair image
     def choose_crosshair_image(self):
@@ -1258,6 +1548,8 @@ class RayColorApp:
         ids = [self.root.winfo_id()]
         if self.overlay is not None:
             ids.append(self.overlay_canvas.winfo_id())
+        if getattr(self, "osd", None) is not None and self.osd.canvas is not None:
+            ids.append(self.osd.canvas.winfo_id())
         return ids
 
     def _stretch_front(self):
@@ -1273,11 +1565,29 @@ class RayColorApp:
         self.status(f"Screen stretch stopped: {message}", "warn", toast=True)
         self.emit("stretch")
 
+    def _stretch_fell_back(self, message):
+        """The self-check saw a black picture and moved to compatibility mode on its own."""
+        self.config["stretch"]["compat"] = True
+        self.schedule_save()
+        self._stretch_front()
+        self.log(message, "warn")
+        self.status(message, "warn", toast=True)
+        self.emit("stretch")
+
+    def set_stretch_compat(self, flag):
+        self.config["stretch"]["compat"] = bool(flag)
+        self.schedule_save()
+        if self.stretch.running:
+            self.toggle_stretch(False)
+            self.toggle_stretch(True)
+        self.emit("stretch")
+
     def toggle_stretch(self, force=None):
         want = (not self.stretch.running) if force is None else force
         if want:
             cfg = self.config["stretch"]
-            if not self.stretch.start(self.stretch_rect(), cfg["x"], cfg["y"], self._overlay_ids()):
+            if not self.stretch.start(self.stretch_rect(), cfg["x"], cfg["y"], self._overlay_ids(),
+                                      compat=cfg["compat"]):
                 cfg["enabled"] = False
                 self.status(self.stretch.error or "Screen stretch could not start.", "warn", toast=True)
             else:
@@ -1489,6 +1799,7 @@ class RayColorApp:
         return {name, "python.exe", "pythonw.exe", "ray color.exe", "raycolor.exe", "ray_color.exe"}
 
     def _check_rules(self):
+        self._sync_crosshair_visibility()
         if not self.config["automation"]["rules_enabled"] or not self.config["rules"]:
             if self.rule_active:
                 self._rule_end()
@@ -1599,6 +1910,18 @@ class RayColorApp:
         self.test_window = TestPattern(self.root, self.api, name)
 
     # ------------------------------------------------------------ lifecycle
+    def _osd_changed(self, _window_id):
+        self.stretch.refresh_exclusions(self._overlay_ids())
+        if self.stretch.running:
+            self._stretch_front()
+
+    def _window_in_use(self):
+        """True while the person is looking at this window, where toasts already tell them."""
+        try:
+            return self.root.state() == "normal" and self.root.focus_displayof() is not None
+        except tk.TclError:
+            return False
+
     def _poll_events(self):
         actions = {1: self.toggle_crosshair, 2: self.reset_colors, 3: self.revert_resolution,
                    4: self.cycle_profile, 5: lambda: self.adjust_brightness(2),
@@ -1610,7 +1933,11 @@ class RayColorApp:
                 ident = self.events.get_nowait()
             except queue.Empty:
                 break
+            self._last_toast = None
             actions[ident]()
+            if (ident < 10 and self._last_toast and self.config["ui"]["osd"]
+                    and not self._window_in_use()):
+                self.osd.show(*self._last_toast)
         self.root.after(50, self._poll_events)
 
     def cleanup(self):
@@ -1647,13 +1974,31 @@ class RayColorApp:
         else:
             self.quit_app()
 
+    def _welcome(self):
+        self.config["ui"]["welcomed"] = True
+        self.schedule_save()
+        k = self.config["hotkeys"]
+        Dialog(self.root, "Welcome to Ray Color",
+               "Everything here is temporary and safe to try. Nothing is changed on your PC for good, "
+               "and \"Undo display changes\" in the sidebar puts it all back.\n\n"
+               f"\u2022 Crosshair: design it, then {hotkeys.text(k, 'crosshair')} shows it over your game "
+               "(windowed or borderless).\n"
+               "\u2022 Colors: pick a preset or tune gamma and vibrance.\n"
+               "\u2022 Games: add your game once and it switches setups by itself.\n"
+               "\u2022 Closing the window keeps it running in the tray.\n\n"
+               "Press Ctrl+K any time to search every action.",
+               [("Got it", "primary", None), ("Show games page", "secondary", lambda: self.go("Games"))],
+               icon="info", width=520)
+
     def hide_window(self):
+        self._remember_geometry()
         self.save()
         if self.tray_ok:
             self.root.withdraw()
         else:
             self.root.iconify()
-        self.status("Running in the background. Use the tray icon or Ctrl+Alt+H to reopen.")
+        self.status("Running in the background. Use the tray icon or "
+                    f"{self.hotkey_text('window')} to reopen.")
 
     def toggle_window(self):
         if self.root.state() in ("withdrawn", "iconic"):
@@ -1669,6 +2014,7 @@ class RayColorApp:
 
     def quit_app(self):
         try:
+            self._remember_geometry()
             self.save()
         finally:
             self.cleanup()

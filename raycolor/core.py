@@ -25,6 +25,8 @@ import zlib
 from ctypes import wintypes
 from pathlib import Path
 
+from . import hotkeys as _hotkeys
+
 APP_NAME = "Ray Color"
 APP_VERSION = "2.4.0"
 APP_ID = "RayColor.DesktopUtility"  # taskbar identity, so the icon is ours and not Python's
@@ -39,6 +41,7 @@ RECOVERY_PATH = APP_DIR / "ray_color_recovery.json"
 VIBRANCE_RECOVERY_PATH = APP_DIR / "ray_color_vibrance_recovery.json"
 BOOST_MARKER_PATH = APP_DIR / "ray_color_boost_marker.json"
 ICON_DIR = APP_DIR / "icons"
+BACKUP_DIR = APP_DIR / "backups"
 DISPLAY_MARKER_PATH = APP_DIR / "ray_color_display_marker.json"
 
 
@@ -127,12 +130,13 @@ DEFAULT_CONFIG = {
     "resolution": {"width": 1440, "height": 1080, "confirm": True, "notes": "", "refresh": 0},
     "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=True),
     "ui": {"animations": True, "accent": "Crimson", "surface": "Classic", "icon": "Crosshair", "icon_path": "",
-           "close_to_tray": True,
+           "close_to_tray": True, "geometry": "", "welcomed": False, "osd": True,
            "start_minimized": False, "default_profile": "", "active_profile": "",
            "zoom": 100},
     "automation": {"rules_enabled": True, "night_enabled": False, "night_start": "22:00", "night_end": "07:00",
-                   "night_preset": "Night"},
-    "stretch": {"x": 133, "y": 100, "enabled": False},
+                   "night_preset": "Night", "crosshair_only_in_games": False},
+    "hotkeys": _hotkeys.defaults(),
+    "stretch": {"x": 133, "y": 100, "enabled": False, "compat": False},
     # Game boost. Every item is undone when the boost ends. "priority" touches the game's own
     # process, so it is off unless the user opts in.
     "boost": {"power_plan": True, "game_mode": True, "priority": False, "enabled": False},
@@ -312,6 +316,8 @@ def merge_config(data):
     sens["yaw"] = round(clamp(sens["yaw"], 0.0001, 1.0), 6)
     if len(sens["game"]) > 40:
         sens["game"] = "Counter-Strike 2 / CS:GO"
+    if not re.fullmatch(r"\d{3,5}x\d{3,5}\+-?\d{1,5}\+-?\d{1,5}", ui["geometry"]):
+        ui["geometry"] = ""
     if len(ui["icon"]) > 24 or len(ui["icon_path"]) > 500:
         ui["icon"], ui["icon_path"] = DEFAULT_CONFIG["ui"]["icon"], ""
     saved_ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
@@ -333,6 +339,7 @@ def merge_config(data):
         auto[key] = clock_text(parse_clock(auto[key], 22 * 60 if key == "night_start" else 7 * 60))
     if auto["night_preset"] not in COLOR_PRESETS or auto["night_preset"] == "Default":
         auto["night_preset"] = "Night"
+    result["hotkeys"] = _hotkeys.clean(result["hotkeys"])
     stretch = result["stretch"]
     for key in ("x", "y"):
         stretch[key] = int(clamp(stretch[key], *STRETCH_RANGE))
@@ -471,8 +478,13 @@ for _name, _cross, _color in (
     BUILTIN_PROFILES[_name] = _p
 
 
+MAX_JSON_BYTES = 2_000_000   # a settings file is a few KB; refuse anything absurd
+
+
 def read_json(path):
     try:
+        if os.path.getsize(path) > MAX_JSON_BYTES:
+            return None
         with open(path, "r", encoding="utf-8") as handle:
             return json.load(handle)
     except (OSError, ValueError):
@@ -487,6 +499,10 @@ def write_json(path, data):
         os.replace(temp, path)
         return True
     except OSError:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
         return False
 
 
@@ -1216,7 +1232,7 @@ class WinAPI:
             self.user.ReleaseDC(None, dc)
 
     # Overlay window
-    def make_overlay(self, child_id, x, y, size, key_color, opacity):
+    def make_overlay(self, child_id, x, y, size, key_color, opacity, height=None):
         """Make our own Tk overlay click-through, color-keyed and topmost, at exactly
         (x, y, size, size) in real pixels. If Windows resized it (a DPI change when it was
         moved to a monitor with a different scale), it is put back."""
@@ -1230,12 +1246,13 @@ class WinAPI:
         layered = self.user.SetLayeredWindowAttributes(hwnd, colorref, alpha, 0x1 | 0x2)
         rect = wintypes.RECT()
         placed = True
+        tall = height or size
         for _attempt in range(3):
             # HWND_TOPMOST, SWP_NOACTIVATE
-            placed = bool(self.user.SetWindowPos(hwnd, wintypes.HWND(-1), x, y, size, size, 0x0010))
+            placed = bool(self.user.SetWindowPos(hwnd, wintypes.HWND(-1), x, y, size, tall, 0x0010))
             if self.user.GetWindowRect(hwnd, ctypes.byref(rect)) and (
                     (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
-                    == (x, y, size, size)):
+                    == (x, y, size, tall)):
                 break
         return bool(layered and placed)
 

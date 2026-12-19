@@ -59,6 +59,71 @@ class Toast:
             self.frame = None
 
 
+class Osd:
+    """A small notice drawn over everything for about a second, so a hotkey pressed in a game
+    gives some feedback. It is click-through and never takes focus."""
+
+    KEY = "#010203"
+
+    def __init__(self, root, api, get_monitor, on_change=None):
+        self.root, self.api, self.get_monitor = root, api, get_monitor
+        self.on_change = on_change       # called with the window id when it appears or goes away
+        self.win = self.canvas = self.job = None
+        self.text = ""
+
+    def show(self, message, level="ok", ms=1500):
+        self.hide()
+        self.text = message
+        color = getattr(T, Toast.COLORS.get(level, "MUTED"))
+        win = self.win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.configure(bg=self.KEY)
+        win.attributes("-topmost", True)
+        pad, size = px(22), px(15)
+        probe = tk.Label(win, text=message, font=font(15, True))
+        width = min(probe.winfo_reqwidth() + 2 * pad + px(26), px(640))
+        probe.destroy()
+        height = px(58)
+        canvas = self.canvas = tk.Canvas(win, width=width, height=height, bg=self.KEY,
+                                         highlightthickness=0, bd=0)
+        canvas.pack()
+        rrect(canvas, 1, 1, width - 1, height - 1, height / 2, fill=T.RAISED,
+              outline=mix(T.BORDER, color, 0.6), width=2)
+        canvas.create_oval(pad, height / 2 - px(5), pad + px(10), height / 2 + px(5), fill=color, outline="")
+        canvas.create_text(pad + px(24), height / 2, text=message, anchor="w", fill=T.TEXT,
+                           font=font(15, True), width=width - 2 * pad - px(26))
+        monitor = self.get_monitor()
+        left, top, mon_w, _mon_h = monitor[:4]
+        x, y = left + (mon_w - width) // 2, top + px(70)
+        win.geometry(f"{width}x{height}+{x}+{y}")
+        win.deiconify()
+        win.update_idletasks()
+        try:
+            self.api.make_overlay(canvas.winfo_id(), x, y, width, self.KEY, 100, height=height)
+        except OSError:
+            pass
+        if self.on_change:
+            self.on_change(canvas.winfo_id())
+        self.job = self.root.after(ms, self.hide)
+
+    def hide(self):
+        if self.job:
+            try:
+                self.root.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
+            self.win = self.canvas = None
+            if self.on_change:
+                self.on_change(None)
+
+
 class Dialog(tk.Toplevel):
     """A themed, modal window with a title, a message and buttons. buttons is a list of
     (text, kind, callback); the dialog closes after any button."""

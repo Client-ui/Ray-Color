@@ -63,6 +63,8 @@ class Tooltip:
         self.job = self.widget.after(450, self._show)
 
     def _show(self):
+        if not self.text:
+            return
         try:
             x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2
             y = self.widget.winfo_rooty() + self.widget.winfo_height() + px(6)

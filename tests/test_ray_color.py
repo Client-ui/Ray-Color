@@ -552,6 +552,61 @@ class ScreenStretchTests(unittest.TestCase):
     def tearDown(self):
         self.stretch._native = None
 
+    def make_compat(self, black=False):
+        from unittest import mock
+        stretch = self.stretch
+        controller, user, _lib = self.make()
+        user.CreateWindowExW.side_effect = [101, 102, 103]
+        user.SetWindowDisplayAffinity.return_value = True
+        user.GetDC.return_value = 9
+        gdi = mock.MagicMock()
+        gdi.StretchBlt.return_value = True
+        gdi.CreateCompatibleDC.return_value = 5
+        gdi.CreateCompatibleBitmap.return_value = 6
+        gdi.GetPixel.return_value = 0 if black else 0x808080
+        stretch._native.gdi = gdi
+        return controller, user, gdi
+
+    def test_compat_mode_draws_with_gdi_and_hides_our_windows_from_capture(self):
+        controller, user, gdi = self.make_compat()
+        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100, exclude_ids=(7,), compat=True))
+        self.assertTrue(controller.running)
+        self.assertTrue(controller.compat)
+        affected = [c[0][0] for c in user.SetWindowDisplayAffinity.call_args_list]
+        self.assertEqual(sorted(affected), [7, 101])       # the host and the excluded window
+        self.assertTrue(gdi.StretchBlt.called)
+        controller.stop()
+        user.SetWindowDisplayAffinity.assert_called_with(7, 0)   # visible to captures again
+        self.assertFalse(controller.running)
+
+    def test_compat_mode_refuses_old_windows_cleanly(self):
+        controller, user, _gdi = self.make_compat()
+        user.SetWindowDisplayAffinity.return_value = False
+        self.assertFalse(controller.start((0, 0, 1920, 1080), 133, 100, compat=True))
+        self.assertFalse(controller.running)
+        self.assertIn("2004", controller.error)
+        user.DestroyWindow.assert_called_with(101)
+
+    def test_black_picture_switches_to_compat_mode(self):
+        controller, user, _gdi = self.make_compat(black=True)
+        told = []
+        controller.on_fallback = told.append
+        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100, exclude_ids=(7,)))
+        self.assertFalse(controller.compat)
+        controller._check_black()
+        self.assertTrue(controller.compat)
+        self.assertTrue(controller.running)
+        self.assertEqual(len(told), 1)
+
+    def test_normal_picture_stays_in_magnifier_mode(self):
+        controller, _user, _gdi = self.make_compat(black=False)
+        told = []
+        controller.on_fallback = told.append
+        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100))
+        controller._check_black()
+        self.assertFalse(controller.compat)
+        self.assertEqual(told, [])
+
     def test_source_is_the_centre_of_the_monitor(self):
         controller, _user, _lib = self.make()
         controller.rect = (0, 0, 1920, 1080)
@@ -858,3 +913,104 @@ class TrainerWindowTests(unittest.TestCase):
             self.assertEqual(app.config["trainer"]["reaction_best"], 250)
             window.destroy()
         root.destroy()
+
+
+class HotkeyTests(unittest.TestCase):
+    def test_defaults_match_the_old_fixed_shortcuts(self):
+        from raycolor import hotkeys
+        table = hotkeys.bindings(hotkeys.defaults())
+        self.assertEqual(table[1], (ord("X"), "Ctrl+Alt+X"))
+        self.assertEqual(table[5], (0x21, "Ctrl+Alt+PgUp"))
+        self.assertEqual(len(table), 9)
+
+    def test_bad_or_duplicate_choices_fall_back(self):
+        from raycolor import hotkeys
+        self.assertEqual(hotkeys.clean({"crosshair": "F5"})["crosshair"], "F5")
+        self.assertEqual(hotkeys.clean({"crosshair": "?"}), hotkeys.defaults())
+        self.assertEqual(hotkeys.clean({"crosshair": "Q", "reset": "Q"}), hotkeys.defaults())
+        self.assertEqual(hotkeys.clean("nope"), hotkeys.defaults())
+        self.assertEqual(hotkeys.clean({"unknown": "Q"}), hotkeys.defaults())
+
+    def test_conflict_names_the_other_action(self):
+        from raycolor import hotkeys
+        d = hotkeys.defaults()
+        self.assertEqual(hotkeys.conflict(d, "crosshair", "R"), "Reset display colors")
+        self.assertIsNone(hotkeys.conflict(d, "crosshair", "Q"))
+        self.assertIsNone(hotkeys.conflict(d, "crosshair", "X"))   # its own key is fine
+
+    def test_config_round_trip(self):
+        cfg = rc.merge_config({"hotkeys": {"boost": "F9"}, "automation": {"crosshair_only_in_games": True}})
+        self.assertEqual(cfg["hotkeys"]["boost"], "F9")
+        self.assertTrue(cfg["automation"]["crosshair_only_in_games"])
+        self.assertFalse(rc.merge_config(None)["automation"]["crosshair_only_in_games"])
+
+
+class BackupTests(unittest.TestCase):
+    def test_backup_keeps_newest_and_skips_identical(self):
+        import datetime
+        import tempfile
+        from pathlib import Path as P
+        from raycolor import backups
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, folder = P(tmp) / "c.json", P(tmp) / "backups"
+            self.assertIsNone(backups.backup_config(cfg, folder))          # nothing to copy
+            start = datetime.datetime(2026, 1, 1, 12, 0, 0)
+            for n in range(8):
+                cfg.write_text(f'{{"n": {n}}}')
+                self.assertIsNotNone(backups.backup_config(
+                    cfg, folder, keep=5, now=start + datetime.timedelta(minutes=n)))
+            self.assertIsNone(backups.backup_config(cfg, folder, keep=5))   # unchanged
+            found = backups.list_backups(folder)
+            self.assertEqual(len(found), 5)
+            self.assertEqual(found[0].read_text(), '{"n": 7}')
+            self.assertEqual(backups.label(found[0]), "2026-01-01 12:07")
+
+    def test_broken_settings_are_not_backed_up(self):
+        import tempfile
+        from pathlib import Path as P
+        from raycolor import backups
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = P(tmp) / "c.json"
+            cfg.write_text("{broken")
+            self.assertIsNone(backups.backup_config(cfg, P(tmp) / "b"))
+            self.assertEqual(backups.list_backups(P(tmp) / "missing"), [])
+
+
+class ComfortConfigTests(unittest.TestCase):
+    def test_window_geometry_is_validated(self):
+        good = rc.merge_config({"ui": {"geometry": "1200x800+10+-5"}})
+        self.assertEqual(good["ui"]["geometry"], "1200x800+10+-5")
+        for bad in ("big", "1200x800", "1200x800+1+1; rm", 5):
+            self.assertEqual(rc.merge_config({"ui": {"geometry": bad}})["ui"]["geometry"], "")
+        self.assertFalse(rc.merge_config(None)["ui"]["welcomed"])
+
+    def test_huge_settings_files_are_ignored(self):
+        import tempfile
+        from pathlib import Path as P
+        with tempfile.TemporaryDirectory() as tmp:
+            path = P(tmp) / "big.json"
+            path.write_text('{"a": "' + "x" * (rc.MAX_JSON_BYTES + 10) + '"}')
+            self.assertIsNone(rc.read_json(path))
+            small = P(tmp) / "small.json"
+            small.write_text('{"a": 1}')
+            self.assertEqual(rc.read_json(small), {"a": 1})
+
+
+class RescueTests(unittest.TestCase):
+    def test_unreadable_settings_are_copied_aside(self):
+        import tempfile
+        from pathlib import Path as P
+        from raycolor import backups
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = P(tmp) / "ray_color_config.json"
+            self.assertIsNone(backups.keep_unreadable(cfg))              # no file: nothing to keep
+            cfg.write_text("{ this is not json")
+            kept = backups.keep_unreadable(cfg)
+            self.assertIsNotNone(kept)
+            self.assertEqual(kept.read_text(), "{ this is not json")
+            cfg.write_text("")
+            self.assertIsNone(backups.keep_unreadable(cfg))              # empty: nothing to keep
+
+    def test_osd_setting_defaults_on(self):
+        self.assertTrue(rc.merge_config(None)["ui"]["osd"])
+        self.assertFalse(rc.merge_config({"ui": {"osd": False}})["ui"]["osd"])

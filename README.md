@@ -12,6 +12,14 @@ Python standard library only (`tkinter` + `ctypes`). No third-party packages at 
 
 ## What's new in 2.4
 
+- **More comfort.** A small on-screen notice confirms a shortcut pressed while Ray Color is in the background (Settings > Behavior turns it off). Crosshair **Undo** (also in Ctrl+K) takes back a style, a random roll or a profile. Deleting a profile asks first. Arrow keys move through the sidebar. The tray menu has Next profile. If your settings file is ever unreadable, a copy is kept as `ray_color_config.unreadable.json` instead of being overwritten.
+- **Comfort pass.** Small or short windows get an icon-only sidebar and shrinking rows, so every page stays reachable. Page subtitles wrap. The window remembers its size and place. A short welcome appears on first launch. The red sidebar button is now "Undo display changes" and also turns boost off. Settings files over 2 MB are refused.
+- **Screen stretch, second attempt.** If the stretch ever comes out black, Ray Color checks the screen 0.7 s after turning it on and switches itself to **Compatibility mode** (plain GDI copy, your own windows hidden from the capture; needs Windows 10 2004+). You can also force it in Games > Screen stretch.
+- **Custom shortcuts.** Settings > Keyboard shortcuts: pick the key for each Ctrl+Alt shortcut (A-Z, 0-9, F1-F12, PgUp, PgDn, Home, End, Insert, Delete). Clashes are refused, and if another app owns a key the old one is kept.
+- **Automatic backups.** Your settings are copied to a `backups` folder at every launch and before an import or reset (last 5, only when something changed). Restore any of them in Settings.
+- **Crosshair only in my games.** Crosshair page: hide the overlay everywhere except when a game from Games > Game rules is in front.
+- **Tray menu** now also has Toggle screen stretch and Toggle game boost.
+
 - **New look, same colors.** Your original warm dark background and Crimson accent are still the defaults. The layout is new: big rounded cards, pill buttons, a wider sidebar whose active page is a gradient pill, larger titles and a tinted hero on Home. In Settings you can switch the background to a cooler **Midnight** and try the new **Aurora** accent.
 - **Sensitivity converter (Tools).** Enter your DPI, game and sensitivity: see your cm per 360° turn and the equivalent sensitivity in CS2, Valorant, Apex, Overwatch 2 and Call of Duty. Copy results in one click; the yaw box is editable for other games.
 - **Warm-up tests (Tools).** A 5-round reaction-time test and a 5-second click-speed test, with your personal bests saved.
@@ -123,6 +131,8 @@ raycolor/icons.py     app icon styles and .ico writer
 raycolor/sensitivity.py  sensitivity converter maths
 raycolor/trainers.py  reaction and click-speed tests
 raycolor/stats.py     helpers for the tests and playtime
+raycolor/hotkeys.py   the shortcut table and its validation
+raycolor/backups.py   automatic settings backups
 raycolor/theme.py     design tokens, accents, animation engine, drawing helpers and icons
 raycolor/widgets.py   custom widgets (cards, buttons, sliders, color picker, dropdown, ...)
 raycolor/overlays.py  toasts, dialogs, command palette, test patterns
