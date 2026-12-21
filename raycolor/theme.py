@@ -18,11 +18,11 @@ T = _Theme()
 # nearly neutral blue-black. The accent color is independent of both.
 SURFACES = {
     "Classic": ({
-        "BG": "#09090C", "SIDEBAR": "#0C0C10", "SURFACE": "#131318", "SURFACE2": "#1A1A21",
-        "RAISED": "#25252E", "BORDER": "#2E2E3A", "HAIR": "#1E1E26",
-        "TEXT": "#EFEFF4", "MUTED": "#B4B4C4", "DIM": "#838399"},
-        {"BG": 0.025, "SIDEBAR": 0.035, "SURFACE": 0.045, "SURFACE2": 0.06, "RAISED": 0.08,
-         "BORDER": 0.10, "HAIR": 0.06}),
+        "BG": "#11161B", "SIDEBAR": "#171D24", "SURFACE": "#1B222A", "SURFACE2": "#232C36",
+        "RAISED": "#2F3A46", "BORDER": "#3B4856", "HAIR": "#2B353F",
+        "TEXT": "#EEF2F5", "MUTED": "#B3BEC9", "DIM": "#8592A0"},
+        {"BG": 0.0, "SIDEBAR": 0.0, "SURFACE": 0.008, "SURFACE2": 0.012, "RAISED": 0.02,
+         "BORDER": 0.03, "HAIR": 0.015}),
     "Midnight": ({
         "BG": "#05070C", "SIDEBAR": "#090C13", "SURFACE": "#0E131C", "SURFACE2": "#151B28",
         "RAISED": "#212A3D", "BORDER": "#2B364D", "HAIR": "#1A2333",
@@ -98,6 +98,8 @@ def init_fonts(root):
         FAMILY = FAMILY_SEMI = default
     elif "Segoe UI Semibold" not in families:
         FAMILY_SEMI = "Segoe UI"
+    if "Bahnschrift SemiBold" in families:
+        FAMILY_SEMI = "Bahnschrift SemiBold"
     if "Consolas" not in families:
         MONO = tkfont.nametofont("TkFixedFont").actual("family")
 

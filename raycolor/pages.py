@@ -119,11 +119,12 @@ class Page:
 # ================================================================ Home
 
 class HomePage(Page):
+    title, subtitle = "Home", "Your setup at a glance."
 
     def build(self):
         app = self.app
         hs = mix(T.SURFACE, T.A1, 0.16)
-        hero = self.card(col=-1, pad=32, radius=30, accent=True, surface=hs)
+        hero = self.card(col=-1, pad=24, radius=8, accent=True, surface=hs)
         row = tk.Frame(hero.body, bg=hs)
         row.pack(fill="x")
         art = tk.Canvas(row, width=px(150), height=px(150), bg=hs, highlightthickness=0)
@@ -152,7 +153,7 @@ class HomePage(Page):
         specs = (("Crosshair", "crosshair"), ("Colors", "colors"), ("Display", "display"),
                  ("Profiles", "profiles"))
         for name, icon in specs:
-            card = Card(self.tile_box, pad=20, radius=22, clickable=lambda n=name: app.go(n))
+            card = Card(self.tile_box, pad=20, radius=8, clickable=lambda n=name: app.go(n))
             head = tk.Frame(card.body, bg=T.SURFACE)
             head.pack(fill="x")
             ic = tk.Canvas(head, width=px(22), height=px(22), bg=T.SURFACE, highlightthickness=0)
@@ -833,11 +834,10 @@ class GamesPage(Page):
         grid_of(grid, [Button(grid, name, lambda n=name: app.use_stretch_preset(n), small=True)
                        for name in core.STRETCH_PRESETS], 3)
         divider(stretch.body, px(12))
-        self.compat_var = tk.BooleanVar(value=cfg["compat"])
-        Toggle(stretch.body, "Compatibility mode", self.compat_var,
-               lambda: app.set_stretch_compat(self.compat_var.get()),
-               "Use this if the screen goes black. Slower, needs Windows 10 version 2004 or newer. "
-               "Ray Color switches to it by itself when it sees a black picture.").pack(fill="x")
+        self.magnifier_var = tk.BooleanVar(value=cfg["magnifier"])
+        Toggle(stretch.body, "Use Windows Magnifier instead", self.magnifier_var,
+               lambda: app.set_stretch_magnifier(self.magnifier_var.get()),
+               "Off is recommended. The Magnifier can show a black screen on some PCs.").pack(fill="x")
         self.stretch_note = note(stretch.body, "", T.DIM)
         self.stretch_note.pack(fill="x", pady=(px(12), 0))
 
@@ -943,7 +943,7 @@ class GamesPage(Page):
     def refresh(self, source=None, animate=False, **_kw):
         app, cfg = self.app, self.app.config["stretch"]
         self.stretch_var.set(app.stretch.running)
-        self.compat_var.set(cfg["compat"])
+        self.magnifier_var.set(cfg["magnifier"])
         for key, slider in self.stretch_sliders.items():
             if source != key:
                 slider.set(cfg[key], animate)
@@ -964,7 +964,7 @@ class GamesPage(Page):
             return
         for rule in app.config["rules"]:
             active = bool(app.rule_active and app.rule_active["exe"] == rule["exe"])
-            card = Card(self.rules_box, pad=10, radius=12, surface=T.SURFACE2)
+            card = Card(self.rules_box, pad=10, radius=8, surface=T.SURFACE2)
             card.pack(fill="x", pady=px(6))
             line = tk.Frame(card.body, bg=T.SURFACE2)
             line.pack(fill="x")
@@ -1067,10 +1067,7 @@ class DisplayPage(Page):
         self.aspect_label.pack(fill="x", pady=(px(8), px(10)))
         self.width_var.trace_add("write", lambda *_a: self.update_aspect())
         self.height_var.trace_add("write", lambda *_a: self.update_aspect())
-        self.confirm_var = tk.BooleanVar(value=cfg["confirm"])
-        Toggle(choose.body, "Auto-revert after 10 seconds unless I confirm", self.confirm_var, self._confirm,
-               "Recommended: a wrong mode can never leave you stuck.").pack(fill="x")
-        Button(choose.body, "Test and apply", self.apply, kind="primary", icon="check").pack(fill="x", pady=(px(14), 0))
+        Button(choose.body, "Apply", self.apply, kind="primary", icon="check").pack(fill="x", pady=(px(14), 0))
 
         stretch = self.card("Stretched scaling", "Fill the screen with a 4:3 or lower resolution instead of black bars.", col=1)
         self.stretch_badge = Badge(stretch.actions, "CHECKING")
@@ -1117,10 +1114,6 @@ class DisplayPage(Page):
 
     def _save_notes(self):
         self.app.config["resolution"]["notes"] = self.notes.get("1.0", "end-1c")
-        self.app.schedule_save()
-
-    def _confirm(self):
-        self.app.config["resolution"]["confirm"] = self.confirm_var.get()
         self.app.schedule_save()
 
     def select(self, width, height):
@@ -1314,7 +1307,7 @@ class BoostPage(Page):
             note(self.apps_box, "Nothing to show right now.", T.DIM).pack(fill="x")
             return
         for exe, count, megabytes in rows:
-            card = Card(self.apps_box, pad=10, radius=14, surface=T.SURFACE2)
+            card = Card(self.apps_box, pad=10, radius=8, surface=T.SURFACE2)
             card.pack(fill="x", pady=px(4))
             line = tk.Frame(card.body, bg=T.SURFACE2)
             line.pack(fill="x")
@@ -1376,7 +1369,7 @@ class ProfilesPage(Page):
     def _row(self, parent, name):
         app = self.app
         profile = app.get_profile(name)
-        card = Card(parent, pad=12, radius=12, surface=T.SURFACE2)
+        card = Card(parent, pad=12, radius=8, surface=T.SURFACE2)
         card.pack(fill="x", pady=px(6))
         line = tk.Frame(card.body, bg=T.SURFACE2)
         line.pack(fill="x")
@@ -1717,7 +1710,7 @@ class SettingsPage(Page):
         trouble = self.card("Troubleshooting", col=1)
         for tip in ("Colors do not change: turn off HDR and check Night light, f.lux and GPU color settings. Remote desktop blocks gamma.",
                     "'Windows refused those values': use milder settings; Windows limits how far the ramp can move.",
-                    f"Screen stuck on a bad mode: press {app.hotkey_text('native')} or wait for the countdown.",
+                    f"Screen stuck on a bad mode: press {app.hotkey_text('native')} to restore your native resolution.",
                     "Multiple monitors: color features act on the primary monitor."):
             note(trouble.body, "\u2022  " + tip, T.MUTED).pack(fill="x", pady=px(3))
 

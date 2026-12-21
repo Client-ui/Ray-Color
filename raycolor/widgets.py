@@ -204,7 +204,7 @@ class ScrollFrame(tk.Frame):
 class Card(tk.Frame):
     """Rounded surface. Add content to .body; put header widgets (badges, toggles) in .actions."""
 
-    def __init__(self, parent, title=None, subtitle=None, pad=26, radius=26, surface=None,
+    def __init__(self, parent, title=None, subtitle=None, pad=20, radius=8, surface=None,
                  clickable=None, accent=False):
         self.accent = accent
         self.parent_bg = parent["bg"]
@@ -404,7 +404,7 @@ class Button(tk.Canvas):
     def redraw(self):
         self.delete("all")
         w, h = max(self.winfo_width(), 4), self.height
-        hot, r = self.hot, h / 2
+        hot, r = self.hot, px(6)
         text_color, weight = T.TEXT, True
         if not self.enabled:
             rrect(self, 0.5, 0.5, w - 0.5, h - 0.5, r, fill=T.SURFACE2, outline=T.HAIR)

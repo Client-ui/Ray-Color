@@ -127,7 +127,7 @@ DEFAULT_CONFIG = {
                   "opacity": 100, "outline": True, "color": DEFAULT_COLOR, "enabled": False,
                   "dot": 2, "outline_width": 1, "offset_x": 0, "offset_y": 0, "monitor": 0,
                   "outline_color": "#000000", "scale": 100, "auto_scale": False, "image": ""},
-    "resolution": {"width": 1440, "height": 1080, "confirm": True, "notes": "", "refresh": 0},
+    "resolution": {"width": 1440, "height": 1080, "notes": "", "refresh": 0},
     "color": dict(COLOR_DEFAULTS, vibrance=VIBRANCE_DEFAULT, apply_on_start=True),
     "ui": {"animations": True, "accent": "Crimson", "surface": "Classic", "icon": "Crosshair", "icon_path": "",
            "close_to_tray": True, "geometry": "", "welcomed": False, "osd": True,
@@ -136,7 +136,7 @@ DEFAULT_CONFIG = {
     "automation": {"rules_enabled": True, "night_enabled": False, "night_start": "22:00", "night_end": "07:00",
                    "night_preset": "Night", "crosshair_only_in_games": False},
     "hotkeys": _hotkeys.defaults(),
-    "stretch": {"x": 133, "y": 100, "enabled": False, "compat": False},
+    "stretch": {"x": 133, "y": 100, "enabled": False, "magnifier": False},
     # Game boost. Every item is undone when the boost ends. "priority" touches the game's own
     # process, so it is off unless the user opts in.
     "boost": {"power_plan": True, "game_mode": True, "priority": False, "enabled": False},

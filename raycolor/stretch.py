@@ -286,7 +286,7 @@ class ScreenStretch:
         try:
             nat.gdi.SetStretchBltMode(target, COLORONCOLOR)
             return bool(nat.gdi.StretchBlt(target, 0, 0, dst_w, dst_h, screen, left, top, width,
-                                           height, SRCCOPY | CAPTUREBLT))
+                                           height, SRCCOPY))
         finally:
             nat.user.ReleaseDC(None, screen)
             nat.user.ReleaseDC(self.hwnd, target)
@@ -352,7 +352,7 @@ class ScreenStretch:
         self.stop()
         if self._restart_compat(rect, factor, exclude):
             if self.on_fallback:
-                self.on_fallback("The stretch came out black, so Ray Color switched to compatibility mode.")
+                self.on_fallback("The stretch came out black, so Ray Color switched to screen copy.")
         else:
             self._fail(self.error or "The stretch came out black and compatibility mode failed too.")
 

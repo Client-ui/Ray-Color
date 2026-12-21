@@ -27,35 +27,35 @@ from .trainers import TrainerWindow
 from .theme import (T, animate, draw_icon, draw_logo, ease_back, font, gradient_h, gradient_v,
                     init_fonts, init_scale,
                     mix, px, rrect, set_accent, set_animations)
-from .widgets import Badge, Button, Card, Toggle, kbd, label, note, Tooltip
+from .widgets import Badge, Button, Toggle, kbd, label, note, Tooltip
 from .pages import PAGE_ORDER, make_page
 
 STATUS_LEVEL = {"info": "MUTED", "ok": "OK", "warn": "WARN", "error": "ERROR"}
 
 
 class NavItem(tk.Canvas):
-    """Sidebar entry: icon, label, animated active pill and an optional status dot."""
+    """Top tab: icon over label, an underline when active and an optional status dot."""
 
     def __init__(self, parent, name, icon, command, shortcut):
-        super().__init__(parent, height=px(50), bg=parent["bg"], highlightthickness=0, bd=0,
-                         cursor="hand2", takefocus=1)
+        super().__init__(parent, width=px(40), height=px(58), bg=parent["bg"],
+                         highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
         self.name, self.icon, self.command, self.shortcut = name, icon, command, shortcut
         self.active, self.hot, self.dot, self.focused = 0.0, 0.0, None, False
         self.compact = False
-        self.tip = Tooltip(self, "")           # filled in only while the sidebar shows icons alone
+        self.tip = Tooltip(self, "")           # filled in only while the tabs show icons alone
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<Enter>", lambda _e: self._anim("hot", 1.0))
         self.bind("<Leave>", lambda _e: self._anim("hot", 0.0))
         self.bind("<Button-1>", lambda _e: (self.focus_set(), command()))
         self.bind("<space>", lambda _e: command())
         self.bind("<Return>", lambda _e: command())
-        self.bind("<Down>", lambda _e: self._step(1))
-        self.bind("<Up>", lambda _e: self._step(-1))
+        self.bind("<Right>", lambda _e: self._step(1))
+        self.bind("<Left>", lambda _e: self._step(-1))
         self.bind("<FocusIn>", lambda _e: self._focus(True))
         self.bind("<FocusOut>", lambda _e: self._focus(False))
 
     def _step(self, delta):
-        """Arrow keys move through the sidebar and open each page as they go."""
+        """Arrow keys move along the tabs and open each page as they go."""
         siblings = [w for w in self.master.winfo_children() if isinstance(w, NavItem)]
         index = siblings.index(self) + delta
         if 0 <= index < len(siblings):
@@ -87,27 +87,21 @@ class NavItem(tk.Canvas):
         self.delete("all")
         w, h = max(self.winfo_width(), 20), max(self.winfo_height(), px(30))
         a, hot = self.active, self.hot
-        # active page: a solid accent-gradient pill with dark text; hover: a soft pill
-        if hot > 0.01 and a < 0.5:
-            rrect(self, px(2), 2, w - px(2), h - 2, (h - 4) / 2,
-                  fill=mix(T.SIDEBAR, T.SURFACE2, hot), outline="")
+        if hot > 0.01 or a > 0.01:
+            rrect(self, 2, px(4), w - 2, h - px(4), px(6),
+                  fill=mix(T.SIDEBAR, T.SURFACE2, max(hot, a)), outline="")
         if a > 0.02:
-            gradient_h(self, px(2), 2, w - px(2), h - 2, mix(T.SIDEBAR, T.A1, a),
-                       mix(T.SIDEBAR, T.A2, a), r=(h - 4) / 2, step=3)
+            self.create_rectangle(px(10), h - px(3), w - px(10), h, fill=mix(T.SIDEBAR, T.A1, a),
+                                  outline="")
         if self.focused:
-            rrect(self, px(2), 2, w - px(2), h - 2, (h - 4) / 2, fill="", outline=T.A1, width=2)
-        color = mix(mix(T.DIM, T.TEXT, hot), T.ON, a)
-        if self.compact:
-            draw_icon(self, self.icon, w / 2, h / 2, px(8.5), color)
-            if self.dot:
-                self.create_oval(w - px(18), px(8), w - px(10), px(16), fill=self.dot, outline="")
-            return
-        draw_icon(self, self.icon, px(30), h / 2, px(8.5), color)
-        self.create_text(px(54), h / 2 + 0.5, text=self.name, anchor="w", fill=color,
-                         font=font(11, True))
+            rrect(self, 2, px(4), w - 2, h - px(4), px(6), fill="", outline=T.A1, width=2)
+        color = mix(mix(T.MUTED, T.TEXT, hot), T.TEXT, a)
+        draw_icon(self, self.icon, w / 2, h / 2 if self.compact else px(20), px(8),
+                  mix(color, T.A1, a))
+        if not self.compact:
+            self.create_text(w / 2, px(41), text=self.name, fill=color, font=font(9, True))
         if self.dot:
-            self.create_oval(w - px(26), h / 2 - px(4), w - px(18), h / 2 + px(4), fill=self.dot,
-                             outline="")
+            self.create_oval(w / 2 + px(12), px(9), w / 2 + px(18), px(15), fill=self.dot, outline="")
 
 
 class RayColorApp:
@@ -144,10 +138,9 @@ class RayColorApp:
         self.overlay = self.overlay_canvas = None
         self.crosshair_on = False
         self.resolution_changed = self.colors_changed = self.vibrance_changed = False
-        self.confirm_window = None
         self.closed = False
         self.native_size = None
-        self.save_job = self.color_job = self.confirm_job = self.vibrance_job = None
+        self.save_job = self.color_job = self.vibrance_job = None
         self.events = queue.Queue()
         self.tray_ok = False
         self.listeners, self.log_entries = {}, []
@@ -288,7 +281,7 @@ class RayColorApp:
 
     def _want_compact(self):
         width = self.root.winfo_width()
-        return 1 < width < px(1080)
+        return 1 < width < px(860)
 
     def _check_compact(self):
         self._compact_job = None
@@ -297,33 +290,6 @@ class RayColorApp:
         want = self._want_compact()
         if want != self.compact:
             self._apply_compact(want)
-        self._fit_nav()
-
-    def _fit_nav(self):
-        """On a short window (a 768 px laptop at 125% scaling, say) shrink the sidebar rows, and
-        as a last resort hide the bottom cards, so every page stays reachable."""
-        height = self.root.winfo_height()
-        if height <= 1 or not self.nav:
-            return
-        count = len(self.nav)
-        base = px(105) + px(44)                          # logo block and the status bar
-        if self.compact:
-            row = int((height - base) / count) - 4
-        else:
-            heads = px(80)
-            with_bottom = int((height - base - heads - self.side_bottom.winfo_reqheight()) / count) - 4
-            show = with_bottom >= px(34)
-            if show != self._bottom_shown:
-                self._bottom_shown = show
-                if show:
-                    self.side_bottom.pack(side="bottom", fill="x", padx=px(12), pady=(0, px(14)))
-                else:
-                    self.side_bottom.pack_forget()
-            row = with_bottom if show else int((height - base - heads) / count) - 4
-        row = max(px(34), min(px(50), row))
-        for item in self.nav.values():
-            if int(item.cget("height")) != row:
-                item.configure(height=row)
 
     def _on_root_configure(self, event):
         if event.widget is not self.root:
@@ -333,32 +299,20 @@ class RayColorApp:
         self._compact_job = self.root.after(120, self._check_compact)
 
     def _apply_compact(self, flag):
-        """A narrow window gets an icon-only sidebar so the pages keep their room."""
+        """A narrow window drops the tab labels and the brand name."""
         self.compact = flag
-        self.side.configure(width=px(84) if flag else px(268))
         if flag:
             self.brand_words.pack_forget()
-            self.side_bottom.pack_forget()
-            self._bottom_shown = False
-            for widget in self.nav_sections:
-                widget.pack_forget()
         else:
-            self.brand_words.pack(side="left", padx=px(12))
-            self.side_bottom.pack(side="bottom", fill="x", padx=px(12), pady=(0, px(14)))
-            self._bottom_shown = True
-        if not flag:
-            for widget, before in self.nav_sections_order:
-                widget.pack(fill="x", padx=px(16), pady=(px(20), px(6)), before=before)
+            self.brand_words.pack(side="left", padx=px(10))
         for item in self.nav.values():
             item.compact = flag
             item.tip.text = f"{item.name}  ({item.shortcut})" if flag else ""
             item.redraw()
-        self._fit_nav()
 
     def _build_shell(self):
         root = self.root
         self.compact = False
-        self._bottom_shown = True
         root.title(APP_NAME)
         root.configure(bg=T.BG)
         self._apply_window_icon()
@@ -372,73 +326,50 @@ class RayColorApp:
         self.shell = shell = tk.Frame(root, bg=T.BG)
         shell.pack(fill="both", expand=True)
 
-        side = self.side = tk.Frame(shell, bg=T.SIDEBAR, width=px(268))
-        side.pack(side="left", fill="y")
-        side.pack_propagate(False)
-        tk.Frame(shell, bg=T.HAIR, width=1).pack(side="left", fill="y")
-        brand = tk.Frame(side, bg=T.SIDEBAR)
-        brand.pack(fill="x", padx=px(20), pady=(px(30), px(24)))
-        logo = tk.Canvas(brand, width=px(48), height=px(48), bg=T.SIDEBAR, highlightthickness=0)
+        header = tk.Frame(shell, bg=T.SIDEBAR)
+        header.pack(side="top", fill="x")
+        bar = tk.Frame(header, bg=T.SIDEBAR)
+        bar.pack(fill="x", padx=px(20), pady=(px(12), px(6)))
+        logo = tk.Canvas(bar, width=px(34), height=px(34), bg=T.SIDEBAR, highlightthickness=0)
         logo.pack(side="left")
-        draw_logo(logo, px(24), px(24), px(46))
-        words = self.brand_words = tk.Frame(brand, bg=T.SIDEBAR)
-        words.pack(side="left", padx=px(12))
-        label(words, "Ray Color", 17, T.TEXT, True).pack(fill="x")
-        label(words, "Display studio", 9, T.DIM).pack(fill="x")
+        draw_logo(logo, px(17), px(17), px(32))
+        words = self.brand_words = tk.Frame(bar, bg=T.SIDEBAR)
+        words.pack(side="left", padx=px(10))
+        label(words, "Ray Color", 14, T.TEXT, True).pack(fill="x")
+        label(words, f"v{APP_VERSION}", 8, T.DIM).pack(fill="x")
+        Button(bar, "", self.quit_app, kind="ghost", icon="power", small=True,
+               tip="Quit and undo every change").pack(side="right")
+        Button(bar, "Search", self.palette.toggle, kind="secondary", icon="search",
+               small=True, tip="Ctrl+K").pack(side="right", padx=px(6))
+        Button(bar, "Undo changes", self.reset_all, kind="secondary", icon="reset",
+               small=True).pack(side="right")
+        self.cross_var = tk.BooleanVar(value=self.crosshair_on)
+        self.quick_toggle = Toggle(bar, "", self.cross_var, self.toggle_crosshair)
+        self.quick_toggle.pack(side="right", padx=(px(8), px(18)))
+        self.quick_state = label(bar, "Off", 9, T.MUTED)
+        self.quick_state.pack(side="right")
 
         self.nav = {}
-        nav_box = tk.Frame(side, bg=T.SIDEBAR)
+        nav_box = tk.Frame(header, bg=T.SIDEBAR)
         nav_box.pack(fill="x", padx=px(14))
         icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors",
                  "Display": "display", "Games": "bolt", "Boost": "gauge", "Profiles": "profiles",
                  "Tools": "tools", "Settings": "settings"}
-        sections = {"Crosshair": "CUSTOMIZE", "Tools": "SYSTEM"}
-        self.nav_sections, self.nav_sections_order = [], []
         for number, name in enumerate(PAGE_ORDER, 1):
-            heading = None
-            if name in sections:
-                heading = label(nav_box, sections[name], 8, T.DIM, True)
-                heading.pack(fill="x", padx=px(16), pady=(px(20), px(6)))
-                self.nav_sections.append(heading)
             item = NavItem(nav_box, name, icons[name], lambda n=name: self.go(n), f"Ctrl+{number}")
-            item.pack(fill="x", pady=2)
+            item.pack(side="left", fill="x", expand=True)
             self.nav[name] = item
-            if heading is not None:
-                self.nav_sections_order.append((heading, item))
-
-        bottom = self.side_bottom = tk.Frame(side, bg=T.SIDEBAR)
-        bottom.pack(side="bottom", fill="x", padx=px(12), pady=(0, px(14)))
-        label(bottom, f"v{APP_VERSION}  ·  Ctrl+K search", 8, T.DIM).pack(
-            fill="x", padx=px(4), pady=(px(10), 0))
-        Button(bottom, "Undo display changes", self.reset_all, kind="secondary", icon="reset",
-               small=True).pack(fill="x", pady=(px(8), 0))
-        quick = Card(bottom, pad=16, radius=22)
-        quick.pack(fill="x")
-        row = tk.Frame(quick.body, bg=T.SURFACE)
-        row.pack(fill="x")
-        texts = tk.Frame(row, bg=T.SURFACE)
-        texts.pack(side="left", fill="x", expand=True)
-        label(texts, "Crosshair", 10, T.TEXT, True).pack(fill="x")
-        self.quick_state = label(texts, "Off", 9, T.MUTED)
-        self.quick_state.pack(fill="x")
-        self.cross_var = tk.BooleanVar(value=self.crosshair_on)
-        self.quick_toggle = Toggle(row, "", self.cross_var, self.toggle_crosshair)
-        self.quick_toggle.pack(side="right")
+        tk.Frame(header, bg=T.HAIR, height=1).pack(fill="x")
 
         main = tk.Frame(shell, bg=T.BG)
-        main.pack(side="left", fill="both", expand=True)
+        main.pack(side="top", fill="both", expand=True)
         top = tk.Frame(main, bg=T.BG)
-        top.pack(fill="x", padx=px(34), pady=(px(30), px(10)))
+        top.pack(fill="x", padx=px(34), pady=(px(16), px(8)))
         titles = tk.Frame(top, bg=T.BG)
-        self.title_label = label(titles, "", 32, T.TEXT, True)
+        self.title_label = label(titles, "", 24, T.TEXT, True)
         self.title_label.pack(fill="x")
         self.subtitle_label = note(titles, "", T.MUTED, 11)    # wraps instead of being cut off
         self.subtitle_label.pack(fill="x")
-        quit_button = Button(top, "", self.quit_app, kind="ghost", icon="power", small=True,
-                             tip="Quit and undo every change")
-        quit_button.pack(side="right", padx=(px(4), 0))
-        Button(top, "Search", self.palette.toggle, kind="secondary", icon="search",
-               small=True).pack(side="right", padx=px(4))
         self.header_badge = Badge(top, "")
         self.header_badge.pack(side="right", padx=px(10))
         titles.pack(side="left", fill="x", expand=True)
@@ -514,7 +445,7 @@ class RayColorApp:
     def _sync_cross_widgets(self):
         on = self.crosshair_on
         self.cross_var.set(on)
-        self.quick_state.configure(text=f"{'On' if on else 'Off'} · {self.hotkey_text('crosshair')}",
+        self.quick_state.configure(text=f"Crosshair {'on' if on else 'off'}",
                                   fg=T.OK if on else T.MUTED)
         self.nav["Crosshair"].set_dot(T.OK if on else None)
         self._update_header_badge()
@@ -1141,8 +1072,6 @@ class RayColorApp:
         return current, native
 
     def apply_resolution(self, width, height, hertz=0):
-        if self.confirm_window is not None:
-            return
         ok, message = self.api.set_mode(width, height, hertz)
         if not ok:
             self.status(message, "warn")
@@ -1164,67 +1093,8 @@ class RayColorApp:
         self.reapply_vibrance()
         if extra:
             self.status(message + extra, "warn")
-        if self.config["resolution"]["confirm"]:
-            self.ask_keep_display()
-
-    def ask_keep_display(self):
-        state = {"left": 10}
-        window = self.confirm_window = Dialog(
-            self.root, "Keep these display settings?", "", [
-                ("Keep", "secondary", self.keep_resolution),
-                ("Revert now", "primary", self.revert_resolution)], icon="display", topmost=True)
-        window.bar = tk.Canvas(window.extra, height=px(6), bg=T.SURFACE, highlightthickness=0)
-        window.bar.pack(fill="x", pady=(0, px(14)))
-        window.bind("<Escape>", lambda _e: self.revert_resolution())
-        window.update_idletasks()
-
-        def draw_bar(fraction):
-            if self.confirm_window is not window:
-                return
-            window.bar.delete("all")
-            w = max(window.bar.winfo_width(), 10)
-            rrect(window.bar, 0, 0, w, px(6), px(3), fill=T.RAISED, outline="")
-            if fraction > 0.01:
-                rrect(window.bar, 0, 0, w * fraction, px(6), px(3),
-                      fill=mix(T.ERROR, T.A1, fraction), outline="")
-
-        def countdown():
-            if self.confirm_window is not window:
-                return
-            if state["left"] <= 0:
-                self.revert_resolution()
-                return
-            window.message.configure(text=f"Your screen will go back to normal in "
-                                          f"{state['left']} seconds unless you keep it.")
-            if not theme.ANIMATIONS:
-                draw_bar(state["left"] / 10)
-            state["left"] -= 1
-            self.confirm_job = self.root.after(1000, countdown)
-
-        draw_bar(1.0)
-        if theme.ANIMATIONS:
-            animate(window.bar, "count", 10000, lambda t: draw_bar(1 - t), ease=theme.linear)
-        countdown()
-        window.attributes("-topmost", True)
-        window.lift()
-
-    def close_confirm(self):
-        if self.confirm_job:
-            self.root.after_cancel(self.confirm_job)
-            self.confirm_job = None
-        window, self.confirm_window = self.confirm_window, None
-        if window is not None:
-            try:
-                window.destroy()
-            except tk.TclError:
-                pass
-
-    def keep_resolution(self):
-        self.close_confirm()
-        self.status("Display settings kept until you revert or exit Ray Color.", "ok")
 
     def revert_resolution(self):
-        self.close_confirm()
         if self.api.restore_mode():
             self.resolution_changed = False
             self.status("Native resolution restored.", "ok", toast=True)
@@ -1567,15 +1437,15 @@ class RayColorApp:
 
     def _stretch_fell_back(self, message):
         """The self-check saw a black picture and moved to compatibility mode on its own."""
-        self.config["stretch"]["compat"] = True
+        self.config["stretch"]["magnifier"] = False
         self.schedule_save()
         self._stretch_front()
         self.log(message, "warn")
         self.status(message, "warn", toast=True)
         self.emit("stretch")
 
-    def set_stretch_compat(self, flag):
-        self.config["stretch"]["compat"] = bool(flag)
+    def set_stretch_magnifier(self, flag):
+        self.config["stretch"]["magnifier"] = bool(flag)
         self.schedule_save()
         if self.stretch.running:
             self.toggle_stretch(False)
@@ -1587,7 +1457,9 @@ class RayColorApp:
         if want:
             cfg = self.config["stretch"]
             if not self.stretch.start(self.stretch_rect(), cfg["x"], cfg["y"], self._overlay_ids(),
-                                      compat=cfg["compat"]):
+                                      compat=not cfg["magnifier"]) and not (
+                    not cfg["magnifier"] and self.stretch.start(
+                        self.stretch_rect(), cfg["x"], cfg["y"], self._overlay_ids())):
                 cfg["enabled"] = False
                 self.status(self.stretch.error or "Screen stretch could not start.", "warn", toast=True)
             else:
@@ -1980,7 +1852,7 @@ class RayColorApp:
         k = self.config["hotkeys"]
         Dialog(self.root, "Welcome to Ray Color",
                "Everything here is temporary and safe to try. Nothing is changed on your PC for good, "
-               "and \"Undo display changes\" in the sidebar puts it all back.\n\n"
+               "and \"Undo changes\" at the top puts it all back.\n\n"
                f"\u2022 Crosshair: design it, then {hotkeys.text(k, 'crosshair')} shows it over your game "
                "(windowed or borderless).\n"
                "\u2022 Colors: pick a preset or tune gamma and vibrance.\n"
