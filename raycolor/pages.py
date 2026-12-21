@@ -21,13 +21,13 @@ from .widgets import (Badge, Button, Card, ColorPicker, Field, Meter, ScrollFram
                       Slider, Tile, Toggle, crosshair_painter, divider, kbd, label, note,
                       scaled_crosshair, crosshair_extent)
 
-PAGE_ORDER = ("Home", "Crosshair", "Colors", "Display", "Games", "Boost", "Profiles", "Tools",
+PAGE_ORDER = ("Home", "Crosshair", "Colors", "Display", "Boost", "Profiles", "Tools",
               "Settings")
 
 
 def make_page(name, app, parent):
     return {"Home": HomePage, "Crosshair": CrosshairPage, "Colors": ColorsPage,
-            "Display": DisplayPage, "Games": GamesPage, "Boost": BoostPage, "Profiles": ProfilesPage, "Tools": ToolsPage,
+            "Display": DisplayPage, "Boost": BoostPage, "Profiles": ProfilesPage, "Tools": ToolsPage,
             "Settings": SettingsPage}[name](app, parent)
 
 
@@ -79,7 +79,7 @@ class Page:
         return card
 
     def _width(self, width):
-        mode = 2 if width >= px(860) else 1
+        mode = 2 if width >= px(940) else 1
         if mode != self.mode:
             self.relayout(mode)
 
@@ -378,30 +378,53 @@ class CrosshairPage(Page):
         self.scene, self.zoom = "Scene", 1
         self.updating = False
 
-        preview = self.card("Preview", col=0)
+        preview = self.card("Preview", col=-1)
         self.on_var = tk.BooleanVar(value=app.crosshair_on)
         Toggle(preview.actions, "", self.on_var, app.toggle_crosshair).pack()
-        self.canvas = tk.Canvas(preview.body, height=px(230), bg=T.SURFACE, highlightthickness=0)
+        self.canvas = tk.Canvas(preview.body, height=px(300), bg=T.SURFACE, highlightthickness=0)
         self.canvas.pack(fill="x")
         self.canvas.bind("<Configure>", lambda _e: self.paint(full=True))
         controls = row_frame(preview.body, pady=(px(12), 0))
         Select(controls, SCENES, self.scene, self._set_scene, width=130, height=34).pack(side="left")
         Segmented(controls, ("1\u00d7", "2\u00d7", "4\u00d7"), "1\u00d7", self._set_zoom).pack(side="right")
         more = row_frame(preview.body, pady=(px(10), 0))
-        Button(more, "Locate", app.locate_crosshair, kind="ghost", small=True, icon="search").pack(side="left")
-        Button(more, "Re-center", app.recenter_crosshair, kind="ghost", small=True, icon="crosshair").pack(side="left", padx=px(4))
-        Button(more, "Randomize", app.randomize_crosshair, kind="ghost", small=True, icon="dice").pack(side="left")
-        Button(more, "Undo", app.undo_crosshair, kind="ghost", small=True, icon="reset",
-               tip="Undo the last style, random roll or profile").pack(side="left", padx=px(4))
+        buttons = []
+        buttons.append(Button(more, "Locate", app.locate_crosshair, kind="ghost", small=True, icon="search"))
+        buttons.append(Button(more, "Re-center", app.recenter_crosshair, kind="ghost", small=True, icon="crosshair"))
+        buttons.append(Button(more, "Randomize", app.randomize_crosshair, kind="ghost", small=True, icon="dice"))
+        buttons.append(Button(more, "Undo", app.undo_crosshair, kind="ghost", small=True, icon="reset",
+               tip="Undo the last style, random roll or profile"))
+        grid_of(more, buttons, 2)
         note(preview.body, f"Shortcut: {app.hotkey_text('crosshair')} from anywhere. Shows over the desktop and "
                            "windowed or borderless games, not exclusive fullscreen.",
              T.DIM).pack(fill="x", pady=(px(10), 0))
-        divider(preview.body, px(12))
-        self.only_games_var = tk.BooleanVar(value=app.config["automation"]["crosshair_only_in_games"])
-        Toggle(preview.body, "Only show it in my games", self.only_games_var,
-               lambda: app.set_crosshair_only_in_games(self.only_games_var.get()),
-               "Hides the crosshair on the desktop and in other apps. It appears when a game from "
-               "Games > Game rules is in front.").pack(fill="x")
+        place = self.card("Position", "Off center? Nudge it here, or use Shift + arrow keys.", col=0)
+        pad = tk.Frame(place.body, bg=T.SURFACE); pad.pack()
+        for text, r, c, x, y in (("Up", 0, 1, 0, -1), ("Left", 1, 0, -1, 0), ("Right", 1, 2, 1, 0), ("Down", 2, 1, 0, 1)):
+            Button(pad, text, lambda x=x, y=y: app.nudge(x, y), small=True).grid(row=r, column=c, padx=3, pady=3)
+        Button(pad, "Center", app.recenter_crosshair, kind="ghost", small=True).grid(row=1, column=1)
+        self.where = note(place.body, "", T.MUTED); self.where.pack(fill="x")
+        def show(**_kw):
+            self.where.configure(text=f"Offset: {cfg['offset_x']} px across, {cfg['offset_y']} px down")
+        app.on("crosshair", show); show()
+
+        fx = self.card("Effects and slots", col=1)
+        for key, text, hint in (("hide_ads", "Hide while aiming", "Hidden while you hold right click."),
+                                ("rainbow", "Rainbow color", "Cycles the overlay through every color.")):
+            var = tk.BooleanVar(value=cfg[key])
+            Toggle(fx.body, text, var, lambda k=key, v=var: app.set_cross(k, v.get()), hint).pack(fill="x")
+        Slider(fx.body, "Vertical arm length %", 25, 300, 5, cfg["v_len"],
+               lambda v: app.set_cross("v_len", int(v)), default=100).pack(fill="x", pady=px(6))
+        dots = {"Same as lines": "", "White": "#FFFFFF", "Red": "#FF3D3D", "Yellow": "#FFE600", "Cyan": "#22E5FF"}
+        line = row_frame(fx.body)
+        label(line, "Dot color", 10, T.TEXT).pack(side="left")
+        current = next((n for n, v in dots.items() if v == cfg["dot_color"]), "Same as lines")
+        Select(line, tuple(dots), current, lambda n: app.set_cross("dot_color", dots[n]), width=150, height=34).pack(side="right")
+        for n in "123":
+            line = row_frame(fx.body, pady=(px(6), 0))
+            label(line, f"Slot {n}", 10, T.TEXT).pack(side="left")
+            Button(line, "Load", lambda n=n: app.load_slot(n), small=True).pack(side="right")
+            Button(line, "Save", lambda n=n: app.save_slot(n), kind="ghost", small=True).pack(side="right", padx=px(6))
 
         styles = self.card("Quick styles", "Start from a look, then tweak it.", col=0)
         grid = tk.Frame(styles.body, bg=T.SURFACE)
@@ -437,6 +460,14 @@ class CrosshairPage(Page):
                             lambda v, k=key: app.set_cross(k, v), default=DEFAULT_CONFIG["crosshair"][key])
             slider.pack(fill="x", pady=px(6))
             self.sliders[key] = slider
+
+        extra = self.card("Arms and dot", col=1)
+        for key, text in (("top", "Top arm"), ("bottom", "Bottom arm"), ("left", "Left arm"),
+                          ("right", "Right arm"), ("force_dot", "Center dot on any shape")):
+            var = tk.BooleanVar(value=cfg.get(key, key != "force_dot"))
+            Toggle(extra.body, text, var, lambda k=key, v=var: app.set_cross(k, v.get())).pack(fill="x")
+        Button(extra.body, "Reset crosshair", lambda: [app.set_cross(k, v) for k, v in DEFAULT_CONFIG["crosshair"].items()
+               if k not in ("enabled", "image", "monitor")] and app.rebuild("Crosshair"), kind="ghost", small=True).pack(anchor="w")
 
         scaling = self.card("Scaling", "Same crosshair on every monitor, even at 4K or high Windows scaling.", col=1)
         self.auto_var = tk.BooleanVar(value=cfg.get("auto_scale", False))
@@ -774,113 +805,6 @@ class ColorsPage(Page):
 
 # ================================================================ Display
 
-class GamesPage(Page):
-    title, subtitle = "Games", "Switch your setup automatically for each game."
-
-    def build(self):
-        app = self.app
-        rules = self.card("Game rules", "When one of these programs is in front, its setup switches on. Switch away and "
-                                        "your normal setup returns.", col=0)
-        self.rules_var = tk.BooleanVar(value=app.config["automation"]["rules_enabled"])
-        Toggle(rules.body, "Switch automatically", self.rules_var,
-               lambda: app.set_auto("rules_enabled", self.rules_var.get())).pack(fill="x", pady=(0, px(8)))
-        self.rules_box = tk.Frame(rules.body, bg=T.SURFACE)
-        self.rules_box.pack(fill="x")
-
-        add = self.card("Add a game", "Type the program name, or let Ray Color detect it.", col=1)
-        label(add.body, "Program", 9, T.DIM, True).pack(fill="x", pady=(0, px(4)))
-        self.exe_var = tk.StringVar()
-        line = row_frame(add.body)
-        Field(line, self.exe_var, width=16, mono_font=True, on_enter=self._add).pack(side="left", fill="x", expand=True)
-        Button(line, "Detect (5 s)", self._detect, kind="secondary", icon="search").pack(
-            side="left", padx=(px(8), 0))
-        note(add.body, "Click Detect, then switch to the game. After 5 seconds Ray Color reads which program "
-                       "is in front.", T.DIM).pack(fill="x", pady=(px(6), 0))
-        label(add.body, "Setup to use", 9, T.DIM, True).pack(fill="x", pady=(px(12), px(4)))
-        names = app.profile_names()
-        self.profile_value = names[0] if names else ""
-        self.profile_select = Select(add.body, names, self.profile_value,
-                                     lambda v: setattr(self, "profile_value", v), width=220,
-                                     placeholder="Choose a profile")
-        self.profile_select.pack(anchor="w")
-        self.rule_boost_var = tk.BooleanVar(value=False)
-        Toggle(add.body, "Also turn on game boost", self.rule_boost_var, None,
-               "Uses your choices on the Boost page.").pack(fill="x", pady=(px(10), 0))
-        Button(add.body, "Add game rule", self._add, kind="primary", icon="plus").pack(
-            anchor="w", pady=(px(12), 0))
-
-        play = self.card("Playtime", "How long each game from your rules has been in front. Stored only on this PC.", col=0)
-        self.play_box = tk.Frame(play.body, bg=T.SURFACE)
-        self.play_box.pack(fill="x")
-        Button(play.body, "Reset playtime", self._reset_playtime, kind="ghost", small=True,
-               icon="reset").pack(anchor="w", pady=(px(10), 0))
-
-        app.on("rules", self.refresh_rules)
-        app.on("rules", self.refresh_playtime)
-        app.on("playtime", self.refresh_playtime)
-        self.refresh_rules()
-        self.refresh_playtime()
-
-    def refresh_playtime(self, **_kw):
-        app = self.app
-        for child in self.play_box.winfo_children():
-            child.destroy()
-        rows = sorted(((rule["exe"], app.config["playtime"].get(rule["exe"], 0)) for rule in app.config["rules"]),
-                      key=lambda item: item[1], reverse=True)
-        if not rows:
-            note(self.play_box, "Add a game rule and its playtime shows up here.", T.DIM).pack(fill="x")
-            return
-        total = sum(seconds for _exe, seconds in rows)
-        for exe, seconds in rows:
-            line = tk.Frame(self.play_box, bg=T.SURFACE)
-            line.pack(fill="x", pady=px(3))
-            label(line, exe, 10, T.MUTED).pack(side="left")
-            label(line, stats.format_duration(seconds) if seconds else "none yet", 10, T.TEXT, True).pack(side="right")
-        if len(rows) > 1:
-            divider(self.play_box, px(6))
-            line = tk.Frame(self.play_box, bg=T.SURFACE)
-            line.pack(fill="x")
-            label(line, "Total", 10, T.DIM, True).pack(side="left")
-            label(line, stats.format_duration(total), 10, T.TEXT, True).pack(side="right")
-
-    def _reset_playtime(self):
-        self.app.reset_playtime()
-
-    def _add(self):
-        if self.app.add_rule(self.exe_var.get(), self.profile_value, self.rule_boost_var.get()):
-            self.exe_var.set("")
-
-    def _detect(self):
-        def got(exe):
-            self.exe_var.set(exe or "")
-            self.app.toast(f"Detected {exe}" if exe else "Could not read the program in front.",
-                           "ok" if exe else "warn")
-        self.app.detect_game(got)
-
-    def refresh_rules(self, **_kw):
-        app = self.app
-        for child in self.rules_box.winfo_children():
-            child.destroy()
-        if not app.config["rules"]:
-            note(self.rules_box, "No rules yet. Add your first game under Add a game.", T.DIM).pack(fill="x")
-            return
-        for rule in app.config["rules"]:
-            active = bool(app.rule_active and app.rule_active["exe"] == rule["exe"])
-            card = Card(self.rules_box, pad=10, radius=12, surface=T.SURFACE2)
-            card.pack(fill="x", pady=px(6))
-            line = tk.Frame(card.body, bg=T.SURFACE2)
-            line.pack(fill="x")
-            texts = tk.Frame(line, bg=T.SURFACE2)
-            texts.pack(side="left", fill="x", expand=True)
-            label(texts, rule["exe"], 10, T.TEXT, True, bg=T.SURFACE2).pack(fill="x")
-            extra = (rule["profile"] or "no profile") + ("  \u00b7  boost on" if rule.get("boost") else "")
-            label(texts, extra, 9, T.MUTED, bg=T.SURFACE2).pack(fill="x")
-            Button(line, "", lambda e=rule["exe"]: app.delete_rule(e), kind="ghost", small=True,
-                   icon="trash", tip="Remove rule").pack(side="right")
-            if active:
-                Badge(line, "ACTIVE", T.OK).pack(side="right", padx=px(6))
-
-
 class ScalingDiagram(tk.Canvas):
     """Two mini screens: the picture with black bars versus stretched to fill the panel."""
 
@@ -1118,6 +1042,9 @@ class DisplayPage(Page):
 
 
 # ================================================================ Boost
+from .tweaks import TWEAKS
+
+
 class BoostPage(Page):
     title = "Boost"
     subtitle = "Smoother games: a few safe, reversible Windows settings and a look at what is using your PC."
@@ -1126,9 +1053,7 @@ class BoostPage(Page):
          "Stops Windows from slowing your CPU to save power. The biggest win on laptops and Balanced desktops."),
         ("game_mode", "Windows Game Mode",
          "Asks Windows to favor your game over background tasks."),
-        ("priority", "Raise priority of games in my game rules",
-         "Touches the game's own process, so it is off by default. Check your game's anti-cheat rules first."),
-    )
+    ) + tuple((k, v[0], v[1]) for k, v in TWEAKS.items())
 
     def build(self):
         app = self.app
@@ -1137,7 +1062,7 @@ class BoostPage(Page):
         self.badge.pack()
         self.boost_var = tk.BooleanVar(value=app.boost.active)
         Toggle(main.body, "Game boost", self.boost_var, lambda: app.toggle_boost(self.boost_var.get()),
-               f"{app.hotkey_text('boost')} from anywhere. You can also tie it to a game in Games > Game rules.").pack(fill="x")
+               f"{app.hotkey_text('boost')} from anywhere.").pack(fill="x")
         divider(main.body, px(12))
         self.option_vars = {}
         for key, text, hint in self.OPTIONS:
@@ -1145,6 +1070,14 @@ class BoostPage(Page):
             self.option_vars[key] = var
             Toggle(main.body, text, var, lambda k=key: app.set_boost_option(k, self.option_vars[k].get()),
                    hint).pack(fill="x", pady=(0, px(10)))
+        picks = row_frame(main.body)
+        def choose(keys):
+            for key, var in self.option_vars.items():
+                var.set(key in keys)
+                app.set_boost_option(key, key in keys)
+        safe = ("power_plan", "game_mode", "dvr", "capture", "transparency")
+        Button(picks, "Use recommended", lambda: choose(safe), small=True).pack(side="left")
+        Button(picks, "Turn all off", lambda: choose(()), kind="ghost", small=True).pack(side="left", padx=px(6))
         self.result_box = tk.Frame(main.body, bg=T.SURFACE)
         self.result_box.pack(fill="x")
 

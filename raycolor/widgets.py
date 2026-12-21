@@ -205,7 +205,7 @@ class ScrollFrame(tk.Frame):
 class Card(tk.Frame):
     """Rounded surface. Add content to .body; put header widgets (badges, toggles) in .actions."""
 
-    def __init__(self, parent, title=None, subtitle=None, pad=20, radius=12, surface=None,
+    def __init__(self, parent, title=None, subtitle=None, pad=20, radius=4, surface=None,
                  clickable=None, accent=False):
         self.accent = accent
         self.parent_bg = parent["bg"]

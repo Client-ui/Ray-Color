@@ -1,5 +1,7 @@
 """The Ray Color application: window shell, navigation and every action the pages call."""
 
+import ctypes
+import colorsys
 import atexit
 import queue
 import re
@@ -32,11 +34,14 @@ from .pages import PAGE_ORDER, make_page
 STATUS_LEVEL = {"info": "MUTED", "ok": "OK", "warn": "WARN", "error": "ERROR"}
 
 
+from .tweaks import TWEAKS
+
+
 class NavItem(tk.Canvas):
     """Top tab: icon over label, an underline when active and an optional status dot."""
 
     def __init__(self, parent, name, icon, command, shortcut):
-        super().__init__(parent, width=px(40), height=px(58), bg=parent["bg"],
+        super().__init__(parent, width=px(40), height=px(40), bg=parent["bg"],
                          highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
         self.name, self.icon, self.command, self.shortcut = name, icon, command, shortcut
         self.active, self.hot, self.dot, self.focused = 0.0, 0.0, None, False
@@ -48,8 +53,8 @@ class NavItem(tk.Canvas):
         self.bind("<Button-1>", lambda _e: (self.focus_set(), command()))
         self.bind("<space>", lambda _e: command())
         self.bind("<Return>", lambda _e: command())
-        self.bind("<Right>", lambda _e: self._step(1))
-        self.bind("<Left>", lambda _e: self._step(-1))
+        self.bind("<Down>", lambda _e: self._step(1))
+        self.bind("<Up>", lambda _e: self._step(-1))
         self.bind("<FocusIn>", lambda _e: self._focus(True))
         self.bind("<FocusOut>", lambda _e: self._focus(False))
 
@@ -85,22 +90,17 @@ class NavItem(tk.Canvas):
     def redraw(self):
         self.delete("all")
         w, h = max(self.winfo_width(), 20), max(self.winfo_height(), px(30))
-        a, hot = self.active, self.hot
-        if hot > 0.01 or a > 0.01:
-            rrect(self, 2, px(4), w - 2, h - px(4), px(6),
-                  fill=mix(T.SIDEBAR, T.SURFACE2, max(hot, a)), outline="")
-        if a > 0.02:
-            self.create_rectangle(px(10), h - px(3), w - px(10), h, fill=mix(T.SIDEBAR, T.A1, a),
-                                  outline="")
-        if self.focused:
-            rrect(self, 2, px(4), w - 2, h - px(4), px(6), fill="", outline=T.A1, width=2)
-        color = mix(mix(T.MUTED, T.TEXT, hot), T.TEXT, a)
-        draw_icon(self, self.icon, w / 2, h / 2 if self.compact else px(20), px(8),
-                  mix(color, T.A1, a))
+        a = max(self.active, self.hot * 0.6)
+        if a > 0.01 or self.focused:
+            rrect(self, 2, 2, w - 2, h - 2, px(3), fill=mix(T.SIDEBAR, T.A1, a * 0.28),
+                  outline=T.A1 if self.focused else "")
+        color = mix(T.MUTED, T.TEXT, a)
+        x = w / 2 if self.compact else px(20)
+        draw_icon(self, self.icon, x, h / 2, px(8), mix(color, T.A1, self.active))
         if not self.compact:
-            self.create_text(w / 2, px(41), text=self.name, fill=color, font=font(9, True))
+            self.create_text(px(40), h / 2, text=self.name, anchor="w", fill=color, font=font(10, True))
         if self.dot:
-            self.create_oval(w / 2 + px(12), px(9), w / 2 + px(18), px(15), fill=self.dot, outline="")
+            self.create_oval(w - px(14), h / 2 - 3, w - px(8), h / 2 + 3, fill=self.dot, outline="")
 
 
 class RayColorApp:
@@ -167,6 +167,8 @@ class RayColorApp:
         failed = api.start_hotkeys(self.HOTKEYS, self.events)
         root.bind("<Configure>", self._on_root_configure, add="+")
         root.bind("<F8>", lambda _e: self.toggle_crosshair())
+        for key, dx, dy in (("Left", -1, 0), ("Right", 1, 0), ("Up", 0, -1), ("Down", 0, 1)):
+            root.bind(f"<Shift-{key}>", lambda _e, x=dx, y=dy: self.current == "Crosshair" and self.nudge(x, y))
         root.bind("<Control-k>", lambda _e: self.palette.toggle())
         for number, name in enumerate(PAGE_ORDER, 1):
             root.bind(f"<Control-Key-{number}>", lambda _e, n=name: self.go(n))
@@ -181,6 +183,7 @@ class RayColorApp:
             self.status("Restored display colors left over from the previous session.", "ok")
         if self.boost_recovered:
             self.status("Put your power plan and Game Mode back after an unexpected exit.", "ok")
+        self._effects_tick()
         launch = self.config["ui"]["default_profile"]
         if launch and launch in self.profile_names():
             self.apply_profile(launch, quiet=True)
@@ -276,7 +279,7 @@ class RayColorApp:
 
     def _want_compact(self):
         width = self.root.winfo_width()
-        return 1 < width < px(860)
+        return 1 < width < px(1000)
 
     def _check_compact(self):
         self._compact_job = None
@@ -300,6 +303,7 @@ class RayColorApp:
             self.brand_words.pack_forget()
         else:
             self.brand_words.pack(side="left", padx=px(10))
+        self.side.configure(width=px(64 if flag else 196))
         for item in self.nav.values():
             item.compact = flag
             item.tip.text = f"{item.name}  ({item.shortcut})" if flag else ""
@@ -321,47 +325,39 @@ class RayColorApp:
         self.shell = shell = tk.Frame(root, bg=T.BG)
         shell.pack(fill="both", expand=True)
 
-        header = tk.Frame(shell, bg=T.SIDEBAR)
-        header.pack(side="top", fill="x")
-        bar = tk.Frame(header, bg=T.SIDEBAR)
-        bar.pack(fill="x", padx=px(20), pady=(px(12), px(6)))
-        logo = tk.Canvas(bar, width=px(34), height=px(34), bg=T.SIDEBAR, highlightthickness=0)
-        logo.pack(side="left")
-        draw_logo(logo, px(17), px(17), px(32))
-        words = self.brand_words = tk.Frame(bar, bg=T.SIDEBAR)
-        words.pack(side="left", padx=px(10))
+        side = self.side = tk.Frame(shell, bg=T.SIDEBAR, width=px(196))
+        side.pack(side="left", fill="y"); side.pack_propagate(False)
+        brand = tk.Frame(side, bg=T.SIDEBAR); brand.pack(fill="x", padx=px(14), pady=px(14))
+        logo = tk.Canvas(brand, width=px(34), height=px(34), bg=T.SIDEBAR, highlightthickness=0)
+        logo.pack(side="left"); draw_logo(logo, px(17), px(17), px(32))
+        words = self.brand_words = tk.Frame(brand, bg=T.SIDEBAR); words.pack(side="left", padx=px(10))
         label(words, "Ray Color", 14, T.TEXT, True).pack(fill="x")
         label(words, f"v{APP_VERSION}", 8, T.DIM).pack(fill="x")
-        Button(bar, "", self.quit_app, kind="ghost", icon="power", small=True,
-               tip="Quit and undo every change").pack(side="right")
-        Button(bar, "Search", self.palette.toggle, kind="secondary", icon="search",
-               small=True, tip="Ctrl+K").pack(side="right", padx=px(6))
-        Button(bar, "Undo changes", self.reset_all, kind="secondary", icon="reset",
-               small=True).pack(side="right")
+        dock = tk.Frame(side, bg=T.SIDEBAR); dock.pack(side="bottom", fill="x", padx=px(10), pady=px(10))
+        row = tk.Frame(dock, bg=T.SIDEBAR); row.pack(fill="x", pady=px(6))
         self.cross_var = tk.BooleanVar(value=self.crosshair_on)
-        self.quick_toggle = Toggle(bar, "", self.cross_var, self.toggle_crosshair)
-        self.quick_toggle.pack(side="right", padx=(px(8), px(18)))
-        self.quick_state = label(bar, "Off", 9, T.MUTED)
-        self.quick_state.pack(side="right")
-
+        self.quick_toggle = Toggle(row, "", self.cross_var, self.toggle_crosshair); self.quick_toggle.pack(side="left")
+        self.quick_state = label(row, "Off", 9, T.MUTED); self.quick_state.pack(side="left", padx=px(6))
+        for icon, tip, cmd in (("search", "Search (Ctrl+K)", self.palette.toggle),
+                               ("reset", "Undo changes", self.reset_all),
+                               ("power", "Quit and undo every change", self.quit_app)):
+            Button(dock, "", cmd, kind="ghost", icon=icon, small=True, tip=tip).pack(side="left", expand=True)
         self.nav = {}
-        nav_box = tk.Frame(header, bg=T.SIDEBAR)
-        nav_box.pack(fill="x", padx=px(14))
-        icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors",
-                 "Display": "display", "Games": "bolt", "Boost": "gauge", "Profiles": "profiles",
-                 "Tools": "tools", "Settings": "settings"}
+        nav_box = tk.Frame(side, bg=T.SIDEBAR); nav_box.pack(fill="both", expand=True, padx=px(8))
+        icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors", "Display": "display",
+                 "Boost": "gauge", "Profiles": "profiles", "Tools": "tools", "Settings": "settings"}
         for number, name in enumerate(PAGE_ORDER, 1):
             item = NavItem(nav_box, name, icons[name], lambda n=name: self.go(n), f"Ctrl+{number}")
-            item.pack(side="left", fill="x", expand=True)
+            item.pack(fill="x", pady=1)
             self.nav[name] = item
-        tk.Frame(header, bg=T.HAIR, height=1).pack(fill="x")
 
         main = tk.Frame(shell, bg=T.BG)
         main.pack(side="top", fill="both", expand=True)
         top = tk.Frame(main, bg=T.BG)
         top.pack(fill="x", padx=px(34), pady=(px(16), px(8)))
+        tk.Frame(top, bg=T.A1, width=px(6)).pack(side="left", fill="y", padx=(0, px(14)))
         titles = tk.Frame(top, bg=T.BG)
-        self.title_label = label(titles, "", 24, T.TEXT, True)
+        self.title_label = label(titles, "", 30, T.TEXT, True)
         self.title_label.pack(fill="x")
         self.subtitle_label = note(titles, "", T.MUTED, 11)    # wraps instead of being cut off
         self.subtitle_label.pack(fill="x")
@@ -512,7 +508,7 @@ class RayColorApp:
     def commands(self):
         items = []
         icons = {"Home": "home", "Crosshair": "crosshair", "Colors": "colors", "Display": "display",
-                 "Games": "bolt", "Boost": "gauge", "Profiles": "profiles", "Tools": "tools",
+                 "Boost": "gauge", "Profiles": "profiles", "Tools": "tools",
                  "Settings": "settings"}
         for name in PAGE_ORDER:
             items.append((f"Go to {name}", "Page", icons[name], lambda n=name: self.go(n)))
@@ -761,9 +757,53 @@ class RayColorApp:
         self._last_geometry = (size, x, y, self.config["crosshair"]["scale"],
                                self.config["crosshair"]["image"])
         self.overlay_canvas.delete("all")
-        core.draw_crosshair(self.overlay_canvas, size // 2, self.effective_crosshair())
+        self._paint(size)
         self.overlay.geometry(f"{size}x{size}+{x}+{y}")
         self._style_overlay()
+
+    def _paint(self, size):
+        self.overlay_canvas.delete("all")
+        if getattr(self, "_ads", False):
+            return
+        cfg = dict(self.effective_crosshair())
+        if cfg.get("rainbow"):
+            r, g, b = colorsys.hsv_to_rgb(time.time() / 4 % 1, 1, 1)
+            cfg["color"] = "#%02X%02X%02X" % (int(r * 255), int(g * 255), int(b * 255))
+        core.draw_crosshair(self.overlay_canvas, size // 2, cfg)
+
+    def _effects_tick(self):
+        """Rainbow color and hide-while-aiming."""
+        if self.closed:
+            return
+        cfg = self.config["crosshair"]
+        try:
+            held = bool(cfg["hide_ads"] and ctypes.windll.user32.GetAsyncKeyState(2) & 0x8000)
+        except (AttributeError, OSError):
+            held = False
+        changed, self._ads = held != getattr(self, "_ads", False), held
+        if self.overlay is not None and self.crosshair_on and (changed or cfg["rainbow"]):
+            self._paint(self.overlay_geometry()[0])
+        self.root.after(50, self._effects_tick)
+
+    def nudge(self, dx, dy):
+        cfg = self.config["crosshair"]
+        for key, step in (("offset_x", dx), ("offset_y", dy)):
+            self.set_cross(key, max(-300, min(300, cfg[key] + step)))
+        self.emit("crosshair", animate=True)
+
+    def save_slot(self, number):
+        self.config["slots"][number] = dict(self.config["crosshair"])
+        self.schedule_save()
+        self.status(f"Crosshair saved to slot {number}.", "ok", toast=True)
+
+    def load_slot(self, number):
+        saved = self.config["slots"].get(number)
+        if not saved:
+            return self.status(f"Slot {number} is empty.", "warn", toast=True)
+        for key, value in saved.items():
+            if key not in ("enabled", "monitor"):
+                self.set_cross(key, value)
+        self.rebuild("Crosshair")
 
     def _style_overlay(self):
         size, x, y = self.overlay_geometry()
@@ -1490,7 +1530,7 @@ class RayColorApp:
     # ------------------------------------------------------------ game boost
     def boost_options(self):
         cfg = self.config["boost"]
-        return {key: cfg[key] for key in ("power_plan", "game_mode", "priority")}
+        return {key: cfg[key] for key in ("power_plan", "game_mode", *TWEAKS)}
 
     def toggle_boost(self, want=None, quiet=False):
         """Turn the game boost on or off. Safe to call with the current state."""
@@ -1736,14 +1776,14 @@ class RayColorApp:
         k = self.config["hotkeys"]
         Dialog(self.root, "Welcome to Ray Color",
                "Everything here is temporary and safe to try. Nothing is changed on your PC for good, "
-               "and \"Undo changes\" at the top puts it all back.\n\n"
+               "and \"Undo changes\" in the sidebar puts it all back.\n\n"
                f"\u2022 Crosshair: design it, then {hotkeys.text(k, 'crosshair')} shows it over your game "
                "(windowed or borderless).\n"
                "\u2022 Colors: pick a preset or tune gamma and vibrance.\n"
-               "\u2022 Games: add your game once and it switches setups by itself.\n"
+               
                "\u2022 Closing the window keeps it running in the tray.\n\n"
                "Press Ctrl+K any time to search every action.",
-               [("Got it", "primary", None), ("Show games page", "secondary", lambda: self.go("Games"))],
+               [("Got it", "primary", None)],
                icon="info", width=520)
 
     def hide_window(self):

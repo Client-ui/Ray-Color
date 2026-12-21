@@ -92,6 +92,8 @@ COLOR_RANGES = {  # key: (label, minimum, maximum, step)
     "contrast": ("Contrast %", 80, 125, 1),
     "warmth": ("Warmth (color temperature) %", 0, 100, 1),
 }
+from .tweaks import TWEAKS
+
 CROSS_RANGES = {
     "size": ("Size (px)", 2, 60, 1),
     "thickness": ("Line thickness (px)", 1, 10, 1),
@@ -604,6 +606,8 @@ def draw_crosshair(canvas, center, cfg, cy=None):
     size, thick, gap, dot = cfg["size"], cfg["thickness"], cfg["gap"], cfg["dot"]
     shape, outline, ow = cfg["shape"], cfg["outline"], cfg["outline_width"]
     low_x, low_y = cx - thick // 2, cy - thick // 2
+    tall = max(1, size * cfg.get("v_len", 100) // 100)
+    dot_color = cfg.get("dot_color") or color
     high_x, high_y = low_x + thick, low_y + thick
 
     def box(x1, y1, x2, y2):
@@ -621,15 +625,19 @@ def draw_crosshair(canvas, center, cfg, cy=None):
 
     fills = []
     if shape in ("Cross", "Cross + Dot", "T-Shape"):
-        fills.append(box(cx - gap - size, low_y, cx - gap, high_y))   # left
-        fills.append(box(cx + gap, low_y, cx + gap + size, high_y))   # right
-        fills.append(box(low_x, cy + gap, high_x, cy + gap + size))   # bottom
-        if shape != "T-Shape":                                        # T has no top arm
-            fills.append(box(low_x, cy - gap - size, high_x, cy - gap))
+        if cfg.get("left", True): fills.append(box(cx - gap - size, low_y, cx - gap, high_y))   # left
+        if cfg.get("right", True): fills.append(box(cx + gap, low_y, cx + gap + size, high_y))   # right
+        if cfg.get("bottom", True): fills.append(box(low_x, cy + gap, high_x, cy + gap + tall))   # bottom
+        if shape != "T-Shape" and cfg.get("top", True):                                        # T has no top arm
+            fills.append(box(low_x, cy - gap - tall, high_x, cy - gap))
     if shape in ("Cross + Dot", "Circle + Dot"):
         fills.append(box(cx - dot // 2, cy - dot // 2, cx - dot // 2 + dot, cy - dot // 2 + dot))
     for coords in fills:  # fills go last so outlines never cover them
         canvas.create_rectangle(*coords, fill=color, width=0)
+
+    if cfg.get("force_dot"):
+        x, y = cx - dot // 2, cy - dot // 2
+        canvas.create_rectangle(*box(x, y, x + dot, y + dot), fill=dot_color, width=0)
 
     r = size + gap
     if shape == "Dot":
@@ -1674,3 +1682,30 @@ def start_watchdog():
             continue
     return False
 
+
+
+_merge_base = merge_config
+NEW_CROSS = {"top": True, "bottom": True, "left": True, "right": True, "force_dot": False,
+             "rainbow": False, "hide_ads": False, "v_len": 100, "dot_color": ""}
+DEFAULT_CONFIG["crosshair"].update(NEW_CROSS)
+DEFAULT_CONFIG["boost"].update(dict.fromkeys(TWEAKS, False))
+
+
+def merge_config(data, *args, **kwargs):
+    out = _merge_base(data, *args, **kwargs)
+    raw = data if isinstance(data, dict) else {}
+    for section in ("crosshair", "boost"):
+        saved = raw.get(section) if isinstance(raw.get(section), dict) else {}
+        for key in NEW_CROSS if section == "crosshair" else TWEAKS:
+            value = saved.get(key)
+            out[section][key] = value if type(value) is type(DEFAULT_CONFIG[section][key]) else DEFAULT_CONFIG[section][key]
+    out["boost"]["priority"] = False
+    cross = out["crosshair"]
+    cross["v_len"] = max(25, min(300, cross["v_len"]))
+    if not re.fullmatch("#[0-9A-Fa-f]{6}", cross["dot_color"]):
+        cross["dot_color"] = ""
+    slots = raw.get("slots") if isinstance(raw.get("slots"), dict) else {}
+    out["slots"] = {k: merge_config({"crosshair": v})["crosshair"] for k, v in slots.items()
+                    if k in ("1", "2", "3") and isinstance(v, dict)}
+    out["automation"].update(rules_enabled=False, crosshair_only_in_games=False)
+    return out

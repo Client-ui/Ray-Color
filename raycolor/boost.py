@@ -21,6 +21,7 @@ import subprocess
 import sys
 from ctypes import wintypes
 
+from . import tweaks
 from .core import write_json, read_json
 
 HIGH_PERFORMANCE = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
@@ -264,6 +265,7 @@ class GameBoost:
             self._apply_plan()
         if options.get("game_mode"):
             self._apply_game_mode()
+        tweaks.apply(self.marker_path, options, self.applied, self.problems)
         self.active = True
         if options.get("priority"):
             self.applied.append("Game priority (for games in your game rules)")
@@ -271,6 +273,7 @@ class GameBoost:
         return bool(self.applied)
 
     def stop(self):
+        tweaks.restore(self.marker_path)
         for pid, (_exe, previous) in list(self._priorities.items()):
             priority_set(pid, previous)
         self._priorities.clear()
@@ -348,9 +351,10 @@ class GameBoost:
 
     def recover(self):
         """Undo a boost that was left on because Ray Color was killed. True if it did something."""
+        restored = tweaks.restore(self.marker_path)
         data = read_json(self.marker_path)
         if not isinstance(data, dict) or not data:
-            return False
+            return restored
         before, made = data.get("plan_before"), data.get("plan_made")
         if isinstance(before, str) and GUID.fullmatch(before):
             set_plan(before)

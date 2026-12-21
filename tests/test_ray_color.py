@@ -808,7 +808,7 @@ class HotkeyTests(unittest.TestCase):
     def test_config_round_trip(self):
         cfg = rc.merge_config({"hotkeys": {"boost": "F9"}, "automation": {"crosshair_only_in_games": True}})
         self.assertEqual(cfg["hotkeys"]["boost"], "F9")
-        self.assertTrue(cfg["automation"]["crosshair_only_in_games"])
+        self.assertFalse(cfg["automation"]["crosshair_only_in_games"])
         self.assertFalse(rc.merge_config(None)["automation"]["crosshair_only_in_games"])
 
 

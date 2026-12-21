@@ -19,9 +19,9 @@ T = _Theme()
 # nearly neutral blue-black. The accent color is independent of both.
 SURFACES = {
     "Classic": ({
-        "BG": "#11161B", "SIDEBAR": "#171D24", "SURFACE": "#1B222A", "SURFACE2": "#232C36",
-        "RAISED": "#2F3A46", "BORDER": "#3B4856", "HAIR": "#2B353F",
-        "TEXT": "#EEF2F5", "MUTED": "#B3BEC9", "DIM": "#8592A0"},
+        "BG": "#0F0C18", "SIDEBAR": "#08060E", "SURFACE": "#1A1529", "SURFACE2": "#251E3A",
+        "RAISED": "#342B50", "BORDER": "#4A3F6B", "HAIR": "#2C2445",
+        "TEXT": "#F4F1FF", "MUTED": "#C2BBD9", "DIM": "#948CB0"},
         {"BG": 0.0, "SIDEBAR": 0.0, "SURFACE": 0.008, "SURFACE2": 0.012, "RAISED": 0.02,
          "BORDER": 0.03, "HAIR": 0.015}),
     "Midnight": ({
