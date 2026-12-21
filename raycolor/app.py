@@ -21,7 +21,6 @@ from .core import (APP_NAME, APP_VERSION, BUILTIN_PROFILES, COLOR_DEFAULTS, COLO
                    profile_from_config, read_json, resource_path, valid_profile_name,
                    valid_ramp, write_json)
 from .overlays import (CommandPalette, Dialog, EyeDropper, Osd, TestPattern, Toast, PATTERNS)
-from .stretch import ScreenStretch
 from .stats import add_playtime
 from .trainers import TrainerWindow
 from .theme import (T, animate, draw_icon, draw_logo, ease_back, font, gradient_h, gradient_v,
@@ -121,7 +120,6 @@ class RayColorApp:
                 (f"Ctrl+Alt+{k['profile']}", "Next profile"),
                 (f"Ctrl+Alt+{k['bright_up']} / {k['bright_down']}", "Brightness up / down"),
                 (f"Ctrl+Alt+{k['window']}", "Show or hide this window"),
-                (f"Ctrl+Alt+{k['stretch']}", "Toggle screen stretch"),
                 (f"Ctrl+Alt+{k['boost']}", "Toggle game boost")]
         return tuple(rows) + (("Ctrl+K", "Search commands (in this window)"),
                               ("F8", "Toggle the crosshair (in this window)"))
@@ -149,8 +147,6 @@ class RayColorApp:
         self.night_active, self.night_snapshot = False, None
         self.recovered = False
         self.test_window = None
-        self.stretch = ScreenStretch(root, api, on_fail=self._stretch_failed,
-                                     on_fallback=self._stretch_fell_back)
         self.rule_active = None
         self._image_cache = {}
         self.boost = GameBoost(BOOST_MARKER_PATH)
@@ -164,7 +160,7 @@ class RayColorApp:
         self._probe_vibrance()
         self.toast_box = Toast(root)
         self._last_toast = None
-        self.osd = Osd(root, api, lambda: self.overlay_monitor()[1], self._osd_changed)
+        self.osd = Osd(root, api, lambda: self.overlay_monitor()[1])
         self.palette = CommandPalette(self)
         self._build_shell()
 
@@ -199,7 +195,6 @@ class RayColorApp:
             [("Toggle crosshair", lambda: self.events.put(1)),
              ("Reset display colors", lambda: self.events.put(2)),
              ("Next profile", lambda: self.events.put(4)),
-             ("Toggle screen stretch", lambda: self.events.put(8)),
              ("Toggle game boost", lambda: self.events.put(9))])
         self.log("Ray Color started.", "info")
         if not self.config["ui"]["welcomed"] and not start_hidden:
@@ -529,7 +524,6 @@ class RayColorApp:
             ("Reset display colors", "Colors", "reset", self.reset_colors),
             ("Undo display changes", "Panic", "reset", self.reset_all),
             ("Revert to native resolution", "Display", "display", self.revert_resolution),
-            ("Toggle screen stretch", "Games", "bolt", self.toggle_stretch),
             ("Undo crosshair change", "Crosshair", "reset", self.undo_crosshair),
             ("Toggle game boost", "Boost", "gauge", self.toggle_boost),
             ("Reaction time test", "Tools", "bolt", lambda: self.open_trainer("reaction")),
@@ -578,7 +572,6 @@ class RayColorApp:
         self.overlay.deiconify()
         self.overlay.update_idletasks()
         ok = self._style_overlay()
-        self.stretch.refresh_exclusions(self._overlay_ids())
         self.api.focus_window(previous)
         if not ok:
             self.status("Windows would not make the crosshair click-through. See "
@@ -789,8 +782,6 @@ class RayColorApp:
                 self._style_overlay()
             else:
                 self.api.keep_on_top(wid)
-        if self.stretch.running:
-            self._stretch_front()
         self.root.after(1000, self._keep_overlay)
 
     def locate_crosshair(self):
@@ -1346,13 +1337,11 @@ class RayColorApp:
 
     def reset_all(self):
         self.reset_colors()
-        if self.stretch.running:
-            self.toggle_stretch(False)
         if self.resolution_changed or self.api.scaling.changed:
             self.revert_resolution()
         if self.boost.active:
             self.toggle_boost(False, quiet=True)
-        self.status("Colors, stretch, resolution and boost are back to normal.", "ok", toast=True)
+        self.status("Colors, resolution and boost are back to normal.", "ok", toast=True)
 
     # ------------------------------------------------------------ custom crosshair image
     def choose_crosshair_image(self):
@@ -1407,100 +1396,8 @@ class RayColorApp:
         self.emit("crosshair", animate=True)
         self.status(f"Crosshair color set to {color}.", "ok", toast=True)
 
-    # ------------------------------------------------------------ screen stretch
-    def stretch_rect(self):
-        left, top, width, height = self.overlay_monitor()[1][:4]
-        return left, top, width, height
-
-    def _overlay_ids(self):
-        """Windows that must stay sharp: the crosshair and this app. They are left out of the
-        stretched picture and kept above it, so the controls here stay where they look."""
-        ids = [self.root.winfo_id()]
-        if self.overlay is not None:
-            ids.append(self.overlay_canvas.winfo_id())
-        if getattr(self, "osd", None) is not None and self.osd.canvas is not None:
-            ids.append(self.osd.canvas.winfo_id())
-        return ids
-
-    def _stretch_front(self):
-        """Stack order while stretching: stretch picture, then this app, then the crosshair."""
-        self.stretch.raise_host()
-        self.api.keep_on_top(self.root.winfo_id())
-        if self.crosshair_on and self.overlay is not None:
-            self.api.keep_on_top(self.overlay_canvas.winfo_id())
-
-    def _stretch_failed(self, message):
-        self.config["stretch"]["enabled"] = False
-        self.api.drop_topmost(self.root.winfo_id())
-        self.status(f"Screen stretch stopped: {message}", "warn", toast=True)
-        self.emit("stretch")
-
-    def _stretch_fell_back(self, message):
-        """The self-check saw a black picture and moved to compatibility mode on its own."""
-        self.config["stretch"]["magnifier"] = False
-        self.schedule_save()
-        self._stretch_front()
-        self.log(message, "warn")
-        self.status(message, "warn", toast=True)
-        self.emit("stretch")
-
-    def set_stretch_magnifier(self, flag):
-        self.config["stretch"]["magnifier"] = bool(flag)
-        self.schedule_save()
-        if self.stretch.running:
-            self.toggle_stretch(False)
-            self.toggle_stretch(True)
-        self.emit("stretch")
-
-    def toggle_stretch(self, force=None):
-        want = (not self.stretch.running) if force is None else force
-        if want:
-            cfg = self.config["stretch"]
-            if not self.stretch.start(self.stretch_rect(), cfg["x"], cfg["y"], self._overlay_ids(),
-                                      compat=not cfg["magnifier"]) and not (
-                    not cfg["magnifier"] and self.stretch.start(
-                        self.stretch_rect(), cfg["x"], cfg["y"], self._overlay_ids())):
-                cfg["enabled"] = False
-                self.status(self.stretch.error or "Screen stretch could not start.", "warn", toast=True)
-            else:
-                cfg["enabled"] = True
-                self._stretch_front()
-                self.status(f"Screen stretch on: {cfg['x']}% wide, {cfg['y']}% tall.", "ok", toast=True)
-        else:
-            self.stretch.stop()
-            self.api.drop_topmost(self.root.winfo_id())
-            self.config["stretch"]["enabled"] = False
-            if force is None:
-                self.status("Screen stretch off.", "info", toast=True)
-        self.schedule_save()
-        self.emit("stretch")
-
-    def set_stretch(self, key, value):
-        cfg = self.config["stretch"]
-        cfg[key] = int(clamp(value, *core.STRETCH_RANGE))
-        if self.stretch.running:
-            self.stretch.set_factor(cfg["x"], cfg["y"])
-        self.schedule_save()
-        self.emit("stretch", source=key)
-
-    def use_stretch_preset(self, name):
-        x, y = core.STRETCH_PRESETS[name]
-        cfg = self.config["stretch"]
-        cfg["x"], cfg["y"] = x, y
-        if name == "Off":
-            self.toggle_stretch(False)
-            self.status("Screen stretch off.", "info", toast=True)
-        else:
-            if self.stretch.running:
-                self.stretch.set_factor(x, y)
-            else:
-                self.toggle_stretch(True)
-        self.schedule_save()
-        self.emit("stretch", animate=True)
-
-    # ------------------------------------------------------------ game rules
-    def add_rule(self, exe, profile, stretch, boost=False):
-        rule = core.clean_rule({"exe": exe, "profile": profile, "stretch": stretch, "boost": boost})
+    def add_rule(self, exe, profile, boost=False):
+        rule = core.clean_rule({"exe": exe, "profile": profile, "boost": boost})
         if rule is None:
             self.status("Enter the program name like cs2.exe (letters, numbers and .exe).", "warn", toast=True)
             return False
@@ -1690,14 +1587,9 @@ class RayColorApp:
     def _rule_start(self, rule):
         self.rule_active = {
             "exe": rule["exe"], "profile": self.config["ui"]["active_profile"],
-            "crosshair": dict(self.config["crosshair"]), "color": dict(self.config["color"]),
-            "stretch_was": self.stretch.running}
+            "crosshair": dict(self.config["crosshair"]), "color": dict(self.config["color"])}
         if rule["profile"] and self.get_profile(rule["profile"]):
             self.apply_profile(rule["profile"], quiet=True)
-        if rule["stretch"] and not self.stretch.running:
-            self.toggle_stretch(True)
-        elif not rule["stretch"] and self.stretch.running:
-            self.rule_active["stretch_was"] = True
         if rule.get("boost") and not self.boost.active:
             self.boost_by_rule = True
             self.toggle_boost(True, quiet=True)
@@ -1717,8 +1609,6 @@ class RayColorApp:
         self.draw_overlay()
         self.apply_colors()
         self.apply_vibrance()
-        if self.stretch.running and not saved["stretch_was"]:
-            self.toggle_stretch(False)
         if self.boost_by_rule:
             self.boost_by_rule = False
             self.toggle_boost(False, quiet=True)
@@ -1782,11 +1672,6 @@ class RayColorApp:
         self.test_window = TestPattern(self.root, self.api, name)
 
     # ------------------------------------------------------------ lifecycle
-    def _osd_changed(self, _window_id):
-        self.stretch.refresh_exclusions(self._overlay_ids())
-        if self.stretch.running:
-            self._stretch_front()
-
     def _window_in_use(self):
         """True while the person is looking at this window, where toasts already tell them."""
         try:
@@ -1798,7 +1683,7 @@ class RayColorApp:
         actions = {1: self.toggle_crosshair, 2: self.reset_colors, 3: self.revert_resolution,
                    4: self.cycle_profile, 5: lambda: self.adjust_brightness(2),
                    6: lambda: self.adjust_brightness(-2), 7: self.toggle_window,
-                   8: self.toggle_stretch, 9: self.toggle_boost,
+                   9: self.toggle_boost,
                    10: self.show_window, 11: self.quit_app}
         while True:
             try:
@@ -1819,7 +1704,6 @@ class RayColorApp:
         if self.colors_changed and self.api.set_ramp(self.original_ramp):
             self.colors_changed = False
             self._remove_recovery()
-        self.stretch.stop()
         self.boost.stop()
         self.restore_vibrance()
         self.vibrance.close()

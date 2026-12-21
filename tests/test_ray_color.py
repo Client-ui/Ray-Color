@@ -499,14 +499,9 @@ class FeatureTests(unittest.TestCase):
             self.assertIsNone(rc.clean_exe(bad))
 
     def test_rules_cleaned(self):
-        cfg = rc.merge_config({"rules": [{"exe": "A.exe", "profile": "P", "stretch": True},
+        cfg = rc.merge_config({"rules": [{"exe": "A.exe", "profile": "P", "boost": True},
                                          {"exe": "a.exe", "profile": "Q"}, {"exe": "bad"}, 5]})
         self.assertEqual(len(cfg["rules"]), 1)
-        self.assertTrue(cfg["rules"][0]["stretch"])
-
-    def test_stretch_clamped(self):
-        cfg = rc.merge_config({"stretch": {"x": 9999, "y": 1}})
-        self.assertEqual((cfg["stretch"]["x"], cfg["stretch"]["y"]), (250, 100))
 
     def test_image_validation(self):
         self.assertIsNotNone(rc.image_problem(""))
@@ -518,137 +513,9 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class ScreenStretchTests(unittest.TestCase):
-    """The stretch controller against a fake Windows: no screen, no Magnification.dll."""
-
-    @classmethod
-    def setUpClass(cls):
-        if not hasattr(ctypes, "WINFUNCTYPE"):          # non-Windows: only the type is needed
-            ctypes.WINFUNCTYPE = ctypes.CFUNCTYPE
-        try:
-            from raycolor import stretch
-        except ImportError:                             # no tkinter
-            raise unittest.SkipTest("tkinter not available")
-        cls.stretch = stretch
-
-    def make(self, source_ok=True):
-        from unittest import mock
-        stretch = self.stretch
-        user = mock.MagicMock()
-        user.CreateWindowExW.side_effect = [101, 202]   # host, then magnifier
-        user.GetAncestor.side_effect = lambda wid, _flag: wid
-        user.SetLayeredWindowAttributes.return_value = True
-        lib = mock.MagicMock()
-        lib.MagSetWindowFilterList.return_value = True
-        lib.MagSetWindowTransform.return_value = True
-        lib.MagSetWindowSource.return_value = source_ok
-        stretch._native = types.SimpleNamespace(user=user, instance=1, CLASS_NAME="x",
-                                                error=lambda: 5)
-        root = mock.MagicMock()
-        controller = stretch.ScreenStretch(root, mock.MagicMock())
-        controller.lib = lib
-        return controller, user, lib
-
-    def tearDown(self):
-        self.stretch._native = None
-
-    def make_compat(self, black=False):
-        from unittest import mock
-        stretch = self.stretch
-        controller, user, _lib = self.make()
-        user.CreateWindowExW.side_effect = [101, 102, 103]
-        user.SetWindowDisplayAffinity.return_value = True
-        user.GetDC.return_value = 9
-        gdi = mock.MagicMock()
-        gdi.StretchBlt.return_value = True
-        gdi.CreateCompatibleDC.return_value = 5
-        gdi.CreateCompatibleBitmap.return_value = 6
-        gdi.GetPixel.return_value = 0 if black else 0x808080
-        stretch._native.gdi = gdi
-        return controller, user, gdi
-
-    def test_compat_mode_draws_with_gdi_and_hides_our_windows_from_capture(self):
-        controller, user, gdi = self.make_compat()
-        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100, exclude_ids=(7,), compat=True))
-        self.assertTrue(controller.running)
-        self.assertTrue(controller.compat)
-        affected = [c[0][0] for c in user.SetWindowDisplayAffinity.call_args_list]
-        self.assertEqual(sorted(affected), [7, 101])       # the host and the excluded window
-        self.assertTrue(gdi.StretchBlt.called)
-        controller.stop()
-        user.SetWindowDisplayAffinity.assert_called_with(7, 0)   # visible to captures again
-        self.assertFalse(controller.running)
-
-    def test_compat_mode_refuses_old_windows_cleanly(self):
-        controller, user, _gdi = self.make_compat()
-        user.SetWindowDisplayAffinity.return_value = False
-        self.assertFalse(controller.start((0, 0, 1920, 1080), 133, 100, compat=True))
-        self.assertFalse(controller.running)
-        self.assertIn("2004", controller.error)
-        user.DestroyWindow.assert_called_with(101)
-
-    def test_black_picture_switches_to_compat_mode(self):
-        controller, user, _gdi = self.make_compat(black=True)
-        told = []
-        controller.on_fallback = told.append
-        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100, exclude_ids=(7,)))
-        self.assertFalse(controller.compat)
-        controller._check_black()
-        self.assertTrue(controller.compat)
-        self.assertTrue(controller.running)
-        self.assertEqual(len(told), 1)
-
-    def test_normal_picture_stays_in_magnifier_mode(self):
-        controller, _user, _gdi = self.make_compat(black=False)
-        told = []
-        controller.on_fallback = told.append
-        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100))
-        controller._check_black()
-        self.assertFalse(controller.compat)
-        self.assertEqual(told, [])
-
-    def test_source_is_the_centre_of_the_monitor(self):
-        controller, _user, _lib = self.make()
-        controller.rect = (0, 0, 1920, 1080)
-        controller.factor = (1.33, 1.0)
-        left, top, width, height = controller.source_rect()
-        self.assertEqual((top, height), (0, 1080))
-        self.assertEqual(left * 2 + width, 1920)        # centred
-        self.assertAlmostEqual(1920 / width, 1.33, places=2)
-
-    def test_start_shows_the_stretch_and_excludes_our_windows(self):
-        controller, user, lib = self.make()
-        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100, exclude_ids=(7,)))
-        self.assertTrue(controller.running)
-        listed = list(lib.MagSetWindowFilterList.call_args[0][3])
-        self.assertEqual(sorted(int(h) for h in listed), [7, 101])   # host and the excluded window
-        controller.stop()
-        user.DestroyWindow.assert_called_with(101)
-        self.assertFalse(controller.running)
-
-    def test_failure_never_leaves_an_overlay_behind(self):
-        controller, user, _lib = self.make(source_ok=False)
-        self.assertFalse(controller.start((0, 0, 1920, 1080), 133, 100))
-        self.assertFalse(controller.running)
-        self.assertIn("could not read the screen", controller.error)
-        user.DestroyWindow.assert_called_with(101)
-
-    def test_repeated_failed_frames_stop_the_stretch(self):
-        controller, user, lib = self.make()
-        problems = []
-        controller.on_fail = problems.append
-        self.assertTrue(controller.start((0, 0, 1920, 1080), 133, 100))
-        lib.MagSetWindowSource.return_value = False
-        for _ in range(self.stretch.MAX_FAILED_FRAMES):
-            controller._tick()
-        self.assertFalse(controller.running)
-        self.assertEqual(len(problems), 1)
-
-
 class AppWiringTests(unittest.TestCase):
-    def test_screen_stretch_and_scaling_have_separate_methods(self):
+    def test_scaling_method_is_defined_once(self):
         source = (Path(__file__).resolve().parent.parent / "raycolor" / "app.py").read_text("utf-8")
-        self.assertEqual(source.count("def toggle_stretch("), 1)
         self.assertEqual(source.count("def toggle_scaling("), 1)
 
 
@@ -921,7 +788,7 @@ class HotkeyTests(unittest.TestCase):
         table = hotkeys.bindings(hotkeys.defaults())
         self.assertEqual(table[1], (ord("X"), "Ctrl+Alt+X"))
         self.assertEqual(table[5], (0x21, "Ctrl+Alt+PgUp"))
-        self.assertEqual(len(table), 9)
+        self.assertEqual(len(table), 8)
 
     def test_bad_or_duplicate_choices_fall_back(self):
         from raycolor import hotkeys

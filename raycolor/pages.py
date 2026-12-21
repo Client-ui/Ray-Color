@@ -13,6 +13,7 @@ from .core import (COLOR_DEFAULTS, COLOR_PRESETS, COLOR_RANGES, CROSS_PRESETS, C
                    linear_ramp, parse_clock, percent_to_saturation, saturation_matrix,
                    profile_summary, stretch_text)
 from .overlays import PATTERNS
+from . import art as artwork
 from .theme import (T, animate, draw_icon, draw_logo, font, gradient_h, gradient_v, mix, mono,
                     px, rrect, text_width)
 from .boost import heavy_apps
@@ -123,15 +124,16 @@ class HomePage(Page):
 
     def build(self):
         app = self.app
-        hs = mix(T.SURFACE, T.A1, 0.16)
-        hero = self.card(col=-1, pad=24, radius=8, accent=True, surface=hs)
+        hs = T.SURFACE
+        hero = self.card(col=-1, pad=24, radius=12, surface=hs)
         row = tk.Frame(hero.body, bg=hs)
         row.pack(fill="x")
         art = tk.Canvas(row, width=px(150), height=px(150), bg=hs, highlightthickness=0)
         art.pack(side="right", padx=(px(20), 0))
-        for i, radius in enumerate((72, 54, 36)):
-            art.create_oval(px(75 - radius), px(75 - radius), px(75 + radius), px(75 + radius),
-                            outline=mix(hs, T.A2, 0.18 + 0.14 * i), width=1)
+        side = px(150)
+        ring = mix(T.A2, T.TEXT, 0.15)
+        art.create_image(side // 2, side // 2, image=artwork.photo(
+            art, ("lens", side, ring), lambda: artwork.lens(side, ring)))
         draw_logo(art, px(75), px(75), px(84))
         words = tk.Frame(row, bg=hs)
         words.pack(side="left", fill="x", expand=True)
@@ -153,7 +155,7 @@ class HomePage(Page):
         specs = (("Crosshair", "crosshair"), ("Colors", "colors"), ("Display", "display"),
                  ("Profiles", "profiles"))
         for name, icon in specs:
-            card = Card(self.tile_box, pad=20, radius=8, clickable=lambda n=name: app.go(n))
+            card = Card(self.tile_box, pad=20, radius=12, clickable=lambda n=name: app.go(n))
             head = tk.Frame(card.body, bg=T.SURFACE)
             head.pack(fill="x")
             ic = tk.Canvas(head, width=px(22), height=px(22), bg=T.SURFACE, highlightthickness=0)
@@ -178,7 +180,6 @@ class HomePage(Page):
             self.night_button,
             Button(grid, "Reset colors", app.reset_colors, icon="reset"),
             Button(grid, "Native resolution", app.revert_resolution, icon="display"),
-            Button(grid, "Screen stretch", app.toggle_stretch, icon="bolt"),
             Button(grid, "Game boost", app.toggle_boost, icon="gauge"),
         ]
         grid_of(grid, buttons, 2)
@@ -773,91 +774,13 @@ class ColorsPage(Page):
 
 # ================================================================ Display
 
-class StretchDiagram(tk.Canvas):
-    """Before / after: the same scene normal and stretched by the chosen factors."""
-
-    def __init__(self, parent, factors):
-        super().__init__(parent, height=px(120), bg=parent["bg"], highlightthickness=0)
-        self.factors = factors
-        self.bind("<Configure>", lambda _e: self.redraw())
-
-    def show(self, sx, sy):
-        self.factors = (sx, sy)
-        self.redraw()
-
-    def redraw(self):
-        self.delete("all")
-        total = self.winfo_width()
-        if total < px(120):
-            return
-        sx, sy = self.factors
-        half = (total - px(20)) // 2
-        h = min(px(86), int(half / (16 / 9)))
-        w = int(h * 16 / 9)
-        for index, (title, fx, fy) in enumerate((("Normal", 1.0, 1.0), ("Stretched", sx / 100, sy / 100))):
-            left = index * (half + px(20)) + (half - w) // 2
-            active = index == 1
-            rrect(self, left, 0, left + w, h, px(8), fill="#07070D",
-                  outline=T.A1 if active else T.BORDER, width=2 if active else 1)
-            gradient_h(self, left + 3, 3, left + w - 3, h - 3, mix(T.SURFACE, T.A1, 0.45),
-                       mix(T.SURFACE, T.A2, 0.45), r=px(5), step=3)
-            cx, cy = left + w / 2, h / 2
-            rx, ry = min(h * 0.26 * fx, w / 2 - 4), min(h * 0.26 * fy, h / 2 - 4)
-            self.create_oval(cx - rx, cy - ry, cx + rx, cy + ry, fill="#FFFFFF", outline="")
-            self.create_text(left + w / 2, h + px(16), text=title,
-                             fill=T.TEXT if active else T.DIM, font=font(9, active))
-
-
 class GamesPage(Page):
-    title, subtitle = "Games", "Stretch your screen without changing resolution, and switch setups per game."
+    title, subtitle = "Games", "Switch your setup automatically for each game."
 
     def build(self):
         app = self.app
-        cfg = app.config["stretch"]
-
-        stretch = self.card("Screen stretch", "Fill the screen with a 4:3 look while Windows stays at native resolution.", col=0)
-        self.stretch_var = tk.BooleanVar(value=app.stretch.running)
-        Toggle(stretch.body, "Enable screen stretch", self.stretch_var,
-               lambda: app.toggle_stretch(self.stretch_var.get()),
-               f"{app.hotkey_text('stretch')} from anywhere.").pack(fill="x", pady=(0, px(10)))
-        self.diagram = StretchDiagram(stretch.body, (cfg["x"], cfg["y"]))
-        self.diagram.pack(fill="x", pady=(0, px(8)))
-        self.stretch_sliders = {}
-        for key, text in (("x", "Horizontal stretch %"), ("y", "Vertical stretch %")):
-            slider = Slider(stretch.body, text, *core.STRETCH_RANGE, 1, cfg[key],
-                            lambda v, k=key: app.set_stretch(k, v), default=core.DEFAULT_CONFIG["stretch"][key])
-            slider.pack(fill="x", pady=px(6))
-            self.stretch_sliders[key] = slider
-        label(stretch.body, "Presets", 9, T.DIM, True).pack(fill="x", pady=(px(10), px(4)))
-        grid = tk.Frame(stretch.body, bg=T.SURFACE)
-        grid.pack(fill="x")
-        grid_of(grid, [Button(grid, name, lambda n=name: app.use_stretch_preset(n), small=True)
-                       for name in core.STRETCH_PRESETS], 3)
-        divider(stretch.body, px(12))
-        self.magnifier_var = tk.BooleanVar(value=cfg["magnifier"])
-        Toggle(stretch.body, "Use Windows Magnifier instead", self.magnifier_var,
-               lambda: app.set_stretch_magnifier(self.magnifier_var.get()),
-               "Off is recommended. The Magnifier can show a black screen on some PCs.").pack(fill="x")
-        self.stretch_note = note(stretch.body, "", T.DIM)
-        self.stretch_note.pack(fill="x", pady=(px(12), 0))
-
-        how = self.card("How it works", col=0)
-        for text in ("Shows the middle of your screen, enlarged. Your display mode never changes, so "
-                     "alt-tab stays instant.",
-                     "Works with windowed and borderless games. Exclusive fullscreen bypasses it; switch the "
-                     "game to borderless.",
-                     "It is a picture: the mouse still works on the normal screen, which suits shooters that "
-                     "use raw input. Your crosshair and this window stay sharp and on top, never stretched.",
-                     f"Shortcut {app.hotkey_text('stretch')}. If Windows ever stops the stretch, it switches itself off instead "
-                     "of leaving the screen blank. Some anti-cheat systems dislike overlays; check your game's rules."):
-            line = row_frame(how.body, pady=(0, px(6)))
-            tk.Canvas(line, width=px(6), height=px(6), bg=T.SURFACE, highlightthickness=0).pack(
-                side="left", anchor="n", pady=px(6))
-            line.winfo_children()[0].create_oval(0, 0, px(6), px(6), fill=T.A1, outline="")
-            note(line, text, T.MUTED).pack(side="left", fill="x", expand=True, padx=(px(8), 0))
-
         rules = self.card("Game rules", "When one of these programs is in front, its setup switches on. Switch away and "
-                                        "your normal setup returns.", col=1)
+                                        "your normal setup returns.", col=0)
         self.rules_var = tk.BooleanVar(value=app.config["automation"]["rules_enabled"])
         Toggle(rules.body, "Switch automatically", self.rules_var,
                lambda: app.set_auto("rules_enabled", self.rules_var.get())).pack(fill="x", pady=(0, px(8)))
@@ -883,23 +806,18 @@ class GamesPage(Page):
         self.rule_boost_var = tk.BooleanVar(value=False)
         Toggle(add.body, "Also turn on game boost", self.rule_boost_var, None,
                "Uses your choices on the Boost page.").pack(fill="x", pady=(px(10), 0))
-        self.rule_stretch_var = tk.BooleanVar(value=False)
-        Toggle(add.body, "Also turn on screen stretch", self.rule_stretch_var, None,
-               "Uses your stretch values from the left.").pack(fill="x", pady=(px(12), 0))
         Button(add.body, "Add game rule", self._add, kind="primary", icon="plus").pack(
             anchor="w", pady=(px(12), 0))
 
-        play = self.card("Playtime", "How long each game from your rules has been in front. Stored only on this PC.", col=1)
+        play = self.card("Playtime", "How long each game from your rules has been in front. Stored only on this PC.", col=0)
         self.play_box = tk.Frame(play.body, bg=T.SURFACE)
         self.play_box.pack(fill="x")
         Button(play.body, "Reset playtime", self._reset_playtime, kind="ghost", small=True,
                icon="reset").pack(anchor="w", pady=(px(10), 0))
 
-        app.on("stretch", self.refresh)
         app.on("rules", self.refresh_rules)
         app.on("rules", self.refresh_playtime)
         app.on("playtime", self.refresh_playtime)
-        self.refresh()
         self.refresh_rules()
         self.refresh_playtime()
 
@@ -929,8 +847,7 @@ class GamesPage(Page):
         self.app.reset_playtime()
 
     def _add(self):
-        if self.app.add_rule(self.exe_var.get(), self.profile_value, self.rule_stretch_var.get(),
-                             self.rule_boost_var.get()):
+        if self.app.add_rule(self.exe_var.get(), self.profile_value, self.rule_boost_var.get()):
             self.exe_var.set("")
 
     def _detect(self):
@@ -940,38 +857,23 @@ class GamesPage(Page):
                            "ok" if exe else "warn")
         self.app.detect_game(got)
 
-    def refresh(self, source=None, animate=False, **_kw):
-        app, cfg = self.app, self.app.config["stretch"]
-        self.stretch_var.set(app.stretch.running)
-        self.magnifier_var.set(cfg["magnifier"])
-        for key, slider in self.stretch_sliders.items():
-            if source != key:
-                slider.set(cfg[key], animate)
-        self.diagram.show(cfg["x"], cfg["y"])
-        if app.stretch.running:
-            self.stretch_note.config(text="On. The picture is stretched; your display mode is unchanged.", fg=T.OK)
-        elif app.stretch.error:
-            self.stretch_note.config(text=app.stretch.error, fg=T.WARN)
-        else:
-            self.stretch_note.config(text=f"Off. Turn it on with the switch or {self.app.hotkey_text('stretch')}.", fg=T.DIM)
-
     def refresh_rules(self, **_kw):
         app = self.app
         for child in self.rules_box.winfo_children():
             child.destroy()
         if not app.config["rules"]:
-            note(self.rules_box, "No rules yet. Add your first game below.", T.DIM).pack(fill="x")
+            note(self.rules_box, "No rules yet. Add your first game under Add a game.", T.DIM).pack(fill="x")
             return
         for rule in app.config["rules"]:
             active = bool(app.rule_active and app.rule_active["exe"] == rule["exe"])
-            card = Card(self.rules_box, pad=10, radius=8, surface=T.SURFACE2)
+            card = Card(self.rules_box, pad=10, radius=12, surface=T.SURFACE2)
             card.pack(fill="x", pady=px(6))
             line = tk.Frame(card.body, bg=T.SURFACE2)
             line.pack(fill="x")
             texts = tk.Frame(line, bg=T.SURFACE2)
             texts.pack(side="left", fill="x", expand=True)
             label(texts, rule["exe"], 10, T.TEXT, True, bg=T.SURFACE2).pack(fill="x")
-            extra = (rule["profile"] or "no profile") + ("  \u00b7  stretch on" if rule["stretch"] else "") + ("  \u00b7  boost on" if rule.get("boost") else "")
+            extra = (rule["profile"] or "no profile") + ("  \u00b7  boost on" if rule.get("boost") else "")
             label(texts, extra, 9, T.MUTED, bg=T.SURFACE2).pack(fill="x")
             Button(line, "", lambda e=rule["exe"]: app.delete_rule(e), kind="ghost", small=True,
                    icon="trash", tip="Remove rule").pack(side="right")
@@ -1307,7 +1209,7 @@ class BoostPage(Page):
             note(self.apps_box, "Nothing to show right now.", T.DIM).pack(fill="x")
             return
         for exe, count, megabytes in rows:
-            card = Card(self.apps_box, pad=10, radius=8, surface=T.SURFACE2)
+            card = Card(self.apps_box, pad=10, radius=12, surface=T.SURFACE2)
             card.pack(fill="x", pady=px(4))
             line = tk.Frame(card.body, bg=T.SURFACE2)
             line.pack(fill="x")
@@ -1369,7 +1271,7 @@ class ProfilesPage(Page):
     def _row(self, parent, name):
         app = self.app
         profile = app.get_profile(name)
-        card = Card(parent, pad=12, radius=8, surface=T.SURFACE2)
+        card = Card(parent, pad=12, radius=12, surface=T.SURFACE2)
         card.pack(fill="x", pady=px(6))
         line = tk.Frame(card.body, bg=T.SURFACE2)
         line.pack(fill="x")

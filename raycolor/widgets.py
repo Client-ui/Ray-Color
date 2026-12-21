@@ -5,6 +5,7 @@ import colorsys
 import tkinter as tk
 
 from .core import clamp, draw_crosshair, is_hex, scale_crosshair
+from . import art
 from .theme import (T, ease_back, ease_in_out, animate, draw_icon, font, gradient_h, gradient_v, mix,
                     mono, px, rrect, text_width)
 from . import theme
@@ -204,7 +205,7 @@ class ScrollFrame(tk.Frame):
 class Card(tk.Frame):
     """Rounded surface. Add content to .body; put header widgets (badges, toggles) in .actions."""
 
-    def __init__(self, parent, title=None, subtitle=None, pad=20, radius=8, surface=None,
+    def __init__(self, parent, title=None, subtitle=None, pad=20, radius=12, surface=None,
                  clickable=None, accent=False):
         self.accent = accent
         self.parent_bg = parent["bg"]
@@ -228,9 +229,6 @@ class Card(tk.Frame):
             texts.pack(side="left", fill="x", expand=True)
             self.title_label = label(texts, title, 14, T.TEXT, True)
             self.title_label.pack(fill="x")
-            pip = tk.Canvas(self, width=px(3), height=px(14), bg=self.surface, highlightthickness=0, bd=0)
-            gradient_v(pip, 0, 0, px(3), px(14), T.A1, T.A2, step=1)
-            pip.place(x=px(pad) - px(10), y=px(pad) + px(3))
             if subtitle:
                 self.subtitle_label = note(texts, subtitle, T.MUTED, 9)
                 self.subtitle_label.pack(fill="x", pady=(px(2), 0))
@@ -404,7 +402,7 @@ class Button(tk.Canvas):
     def redraw(self):
         self.delete("all")
         w, h = max(self.winfo_width(), 4), self.height
-        hot, r = self.hot, px(6)
+        hot, r = self.hot, px(8)
         text_color, weight = T.TEXT, True
         if not self.enabled:
             rrect(self, 0.5, 0.5, w - 0.5, h - 0.5, r, fill=T.SURFACE2, outline=T.HAIR)
@@ -413,7 +411,7 @@ class Button(tk.Canvas):
             lift = 0.16 * hot - (0.14 if self.pressed else 0)
             tone = (lambda col: mix(col, "#FFFFFF", lift)) if lift >= 0 else (
                 lambda col: mix(col, "#000000", -lift))
-            gradient_h(self, 0, 0, w, h, tone(T.A1), tone(T.A2), r=r, step=max(1, px(2)))
+            rrect(self, 0, 0, w, h, r, fill=tone(T.A1), outline="")
             text_color = T.ON
         elif self.selected:
             rrect(self, 0.5, 0.5, w - 0.5, h - 0.5, r, fill=mix(T.ACCENT_SOFT, T.A1, 0.18 * hot),
@@ -511,24 +509,19 @@ class Toggle(tk.Frame):
         return "break"
 
     def redraw(self):
-        c, p = self.canvas, clamp(self.pos, 0.0, 1.0)
+        c = self.canvas
         c.delete("all")
         w, h = self.w, self.h
+        step = round(clamp(self.pos, 0.0, 1.0) * 8) / 8      # few frames, so they cache
         if self.enabled:
-            if p > 0.02:
-                gradient_h(c, 1, 1, w - 1, h - 1, mix(T.RAISED, T.A1, p), mix(T.RAISED, T.A2, p),
-                           r=(h - 2) / 2, step=2)
-            else:
-                rrect(c, 1, 1, w - 1, h - 1, (h - 2) / 2, fill=T.RAISED, outline=T.BORDER)
+            left, right = mix(T.RAISED, T.A1, step), mix(T.RAISED, T.A2, step)
         else:
-            rrect(c, 1, 1, w - 1, h - 1, (h - 2) / 2, fill=T.SURFACE2, outline=T.HAIR)
-        if self.focused:
-            rrect(c, 0.5, 0.5, w - 0.5, h - 0.5, h / 2, fill="", outline=T.A1, width=2)
-        r = (h - px(8)) / 2
-        cx = h / 2 + (w - h) * self.pos
-        c.create_oval(cx - r, h / 2 - r + 1, cx + r, h / 2 + r + 1, fill="#05050A", outline="")
-        c.create_oval(cx - r, h / 2 - r, cx + r, h / 2 + r,
-                      fill="#FFFFFF" if self.enabled else T.DIM, outline="")
+            left = right = T.SURFACE2
+        knob = "#FFFFFF" if self.enabled else T.DIM
+        ring = T.A1 if self.focused else None
+        key = ("switch", w, h, left, right, knob, step, ring)
+        c.create_image(0, 0, anchor="nw", image=art.photo(
+            c, key, lambda: art.switch(w, h, left, right, knob, step, ring)))
 
 
 # ---------------------------------------------------------------- slider

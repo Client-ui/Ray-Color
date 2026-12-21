@@ -12,7 +12,7 @@ Python standard library only (`tkinter` + `ctypes`). No third-party packages at 
 
 ## What's new in 2.4
 
-- **Top tabs, new look.** Screen stretch now uses the screen copy method by default (Windows 10 2004+), with the Magnifier as an option under Games. The auto-revert popup after a resolution change is gone.
+- **Top tabs, new look.** Screen stretch has been removed (older notes below may still mention it). Smoother icons, logo and switches. The auto-revert popup after a resolution change is gone.
 - **More comfort.** A small on-screen notice confirms a shortcut pressed while Ray Color is in the background (Settings > Behavior turns it off). Crosshair **Undo** (also in Ctrl+K) takes back a style, a random roll or a profile. Deleting a profile asks first. Arrow keys move through the sidebar. The tray menu has Next profile. If your settings file is ever unreadable, a copy is kept as `ray_color_config.unreadable.json` instead of being overwritten.
 - **Comfort pass.** Small or short windows get an icon-only sidebar and shrinking rows, so every page stays reachable. Page subtitles wrap. The window remembers its size and place. A short welcome appears on first launch. The red sidebar button is now "Undo display changes" and also turns boost off. Settings files over 2 MB are refused.
 - **Screen stretch, second attempt.** If the stretch ever comes out black, Ray Color checks the screen 0.7 s after turning it on and switches itself to **Compatibility mode** (plain GDI copy, your own windows hidden from the capture; needs Windows 10 2004+). You can also force it in Games > Screen stretch.
@@ -86,7 +86,7 @@ A ground-up redesign. The safe backend (recovery files, helper process, test-the
 - **Profiles:** save crosshair + colors + vibrance under a name, 4 starter profiles, apply one automatically at launch, cycle with Ctrl+Alt+P, and **share as a text code** (`RAY1-...`) that friends can import.
 - **Crosshair:** 11 shapes (new: Diamond, Chevron, Corners), 12 quick styles drawn as live tiles, a real HSV color picker with hex input, swatches and recent colors, outline color, preview scenes (dark, gray, bright, game-like) with 1x/2x/4x zoom, randomize.
 - **Colors:** presets with live swatches, a before/after **live preview**, type-in slider values, and a **night schedule** that switches to a warm preset between two times and restores your colors afterwards.
-- **Display:** detected-mode dropdown, refresh-rate chooser, favorite resolutions, stretch diagram, 
+- **Display:** detected-mode dropdown, refresh-rate chooser, favorite resolutions, scaling diagram, 
 - **Tools:** 7 full-screen test patterns (black level, white level, gradient banding, color bars, gamma check, geometry, dead pixels), system info and a copy-diagnostics button.
 - **Settings:** close-to-tray choice, start with Windows, start hidden, export/import/reset settings.
 - **More hotkeys and tray actions:** brightness up/down, next profile, show/hide window; the tray menu can toggle the crosshair and reset colors.
@@ -100,7 +100,6 @@ A ground-up redesign. The safe backend (recovery files, helper process, test-the
 | Ctrl+Alt+N | Revert to native resolution |
 | Ctrl+Alt+P | Apply next profile |
 | Ctrl+Alt+PageUp / PageDown | Brightness up / down |
-| Ctrl+Alt+S | Toggle screen stretch |
 | Ctrl+Alt+H | Show or hide the window |
 | Ctrl+K, F8, Ctrl+1..7 | Search, crosshair, jump to page (window focused) |
 

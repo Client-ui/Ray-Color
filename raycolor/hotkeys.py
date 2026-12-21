@@ -9,7 +9,6 @@ ACTIONS = {
     5: ("bright_up", "Brightness up", "PgUp"),
     6: ("bright_down", "Brightness down", "PgDn"),
     7: ("window", "Show or hide this window", "H"),
-    8: ("stretch", "Toggle screen stretch", "S"),
     9: ("boost", "Toggle game boost", "B"),
 }
 

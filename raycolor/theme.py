@@ -6,6 +6,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 
+from . import art
 from .core import ACCENT_NAMES, clamp, is_hex
 
 
@@ -214,9 +215,37 @@ def animate(widget, key, duration, update, done=None, ease=ease_out):
 
 # ---------------------------------------------------------------- drawing helpers
 
+def _smooth_box(canvas, x1, y1, x2, y2, r, fill, outline, width, tags):
+    """Rounded box with anti-aliased corners: flat rectangles plus four cached corner images."""
+    x1, y1, x2, y2 = math.floor(x1), math.floor(y1), math.ceil(x2), math.ceil(y2)
+    r = int(min(r, (x2 - x1) // 2, (y2 - y1) // 2))
+
+    def block(a, b, c, d, color):
+        if c > a and d > b:
+            canvas.create_rectangle(a, b, c, d, width=0, fill=color, tags=tags)
+
+    if fill:
+        block(x1 + r, y1, x2 - r, y2, fill)
+        block(x1, y1 + r, x2, y2 - r, fill)
+    if outline:
+        block(x1 + r, y1, x2 - r, y1 + width, outline)
+        block(x1 + r, y2 - width, x2 - r, y2, outline)
+        block(x1, y1 + r, x1 + width, y2 - r, outline)
+        block(x2 - width, y1 + r, x2, y2 - r, outline)
+    for flip_x, x in ((False, x1), (True, x2 - r)):
+        for flip_y, y in ((False, y1), (True, y2 - r)):
+            key = ("corner", r, fill, outline, width, flip_x, flip_y)
+            image = art.photo(canvas, key, lambda: art.corner(r, fill, outline, width, flip_x, flip_y))
+            canvas.create_image(x, y, anchor="nw", image=image, tags=tags)
+
+
 def rrect(canvas, x1, y1, x2, y2, r, **kw):
     """Rounded rectangle as an exact polygon (arcs sampled, no spline smoothing)."""
     r = max(0.0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    fill, outline = kw.get("fill", ""), kw.get("outline", "")
+    if isinstance(canvas, tk.Canvas) and r >= 3 and (fill or outline):
+        return _smooth_box(canvas, x1, y1, x2, y2, r, fill, outline,
+                           max(1, int(round(kw.get("width", 1)))), kw.get("tags", ()))
     if r < 1:
         return canvas.create_polygon(x1, y1, x2, y1, x2, y2, x1, y2, **kw)
     steps = max(4, int(r / 1.5))
@@ -261,6 +290,22 @@ def gradient_v(canvas, x1, y1, x2, y2, c1, c2, step=3, tags=()):
 
 
 def draw_icon(c, name, cx, cy, s, color, w=None, tags=()):
+    """Anti-aliased icon on a real canvas; plain canvas shapes anywhere else."""
+    if not isinstance(c, tk.Canvas):
+        return _shapes(c, name, cx, cy, s, color, w, tags)
+    size = 2 * int(math.ceil(s * 1.2 + 2))
+    # snap the colour a little, so hover fades reuse cached images
+    color = "#%02X%02X%02X" % tuple(min(255, (v + 4) // 8 * 8) for v in art.rgb(color))
+
+    def build():
+        shapes = art.Recorder()
+        _shapes(shapes, name, size / 2, size / 2, s, color, w, ())
+        return shapes.raster(size, color)
+
+    c.create_image(cx, cy, image=art.photo(c, ("icon", name, size, s, w, color), build), tags=tags)
+
+
+def _shapes(c, name, cx, cy, s, color, w=None, tags=()):
     """Small line icons drawn with canvas primitives so they stay crisp at any DPI.
     s is the half-size in pixels."""
     w = w or max(1.6, s / 5.5)
@@ -412,33 +457,12 @@ LOGO = {"style": "Crosshair"}      # the chosen built-in icon style (set by the 
 
 
 def draw_logo(c, cx, cy, size, style=None):
-    """The Ray Color mark in the chosen icon style: a gradient tile with a white glyph."""
+    """The Ray Color mark in the chosen icon style, anti-aliased."""
     from . import icons
     start, end, glyph = icons.style_colors(style or LOGO["style"], (T.A1, T.A2))
-    h = size / 2
-    gradient_h(c, cx - h, cy - h, cx + h, cy + h, start, end, r=size * 0.26,
-               step=max(1, int(size / 40)), tags="logo")
-    kw = {"fill": "#FFFFFF", "tags": "logo"}
-    if glyph == "Dot":
-        d = h * 0.30
-        c.create_oval(cx - d, cy - d, cx + d, cy + d, outline="", **kw)
-    elif glyph == "Ring":
-        d = h * 0.45
-        c.create_oval(cx - d, cy - d, cx + d, cy + d, outline="#FFFFFF", width=max(2, h * 0.16),
-                      tags="logo")
-    elif glyph == "Diamond":
-        d = h * 0.56
-        c.create_polygon(cx, cy - d, cx + d, cy, cx, cy + d, cx - d, cy, outline="", **kw)
-    elif glyph == "Bolt":
-        pts = [v for x, y in icons._BOLT for v in (cx + x * h, cy + y * h)]
-        c.create_polygon(*pts, outline="", **kw)
-    else:
-        ring = size * 0.21
-        c.create_oval(cx - ring, cy - ring, cx + ring, cy + ring, outline="#FFFFFF",
-                      width=max(2, size * 0.055), tags="logo")
-        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            c.create_line(cx + dx * size * 0.11, cy + dy * size * 0.11, cx + dx * size * 0.34,
-                          cy + dy * size * 0.34, fill="#FFFFFF", width=max(2, size * 0.055),
-                          capstyle="round", tags="logo")
-        d = max(1.6, size * 0.045)
-        c.create_oval(cx - d, cy - d, cx + d, cy + d, outline="", **kw)
+    side = max(8, int(round(size)))
+
+    def build():
+        return side, side, icons.render(side, start, end, glyph, samples=4 if side <= 100 else 3)
+
+    c.create_image(cx, cy, image=art.photo(c, ("logo", side, start, end, glyph), build), tags="logo")

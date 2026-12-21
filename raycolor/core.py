@@ -136,7 +136,6 @@ DEFAULT_CONFIG = {
     "automation": {"rules_enabled": True, "night_enabled": False, "night_start": "22:00", "night_end": "07:00",
                    "night_preset": "Night", "crosshair_only_in_games": False},
     "hotkeys": _hotkeys.defaults(),
-    "stretch": {"x": 133, "y": 100, "enabled": False, "magnifier": False},
     # Game boost. Every item is undone when the boost ends. "priority" touches the game's own
     # process, so it is off unless the user opts in.
     "boost": {"power_plan": True, "game_mode": True, "priority": False, "enabled": False},
@@ -147,10 +146,6 @@ DEFAULT_CONFIG["playtime"] = {}      # exe name -> seconds in front (only progra
 DEFAULT_CONFIG["sensitivity"] = {"dpi": 800, "sens": 1.0, "game": "Counter-Strike 2 / CS:GO",
                                  "yaw": 0.022}
 MAX_RULES = 24
-STRETCH_RANGE = (100, 250)
-# Horizontal stretch that makes a 16:9 screen look like the given classic aspect.
-STRETCH_PRESETS = {"4:3 look": (133, 100), "5:4 look": (142, 100), "16:10 look": (111, 100),
-                   "Wide 1.5\u00d7": (150, 100), "Off": (100, 100)}
 IMAGE_TYPES = (".png", ".gif")
 MAX_IMAGE_BYTES = 2_000_000
 MAX_IMAGE_SIDE = 512
@@ -340,9 +335,6 @@ def merge_config(data):
     if auto["night_preset"] not in COLOR_PRESETS or auto["night_preset"] == "Default":
         auto["night_preset"] = "Night"
     result["hotkeys"] = _hotkeys.clean(result["hotkeys"])
-    stretch = result["stretch"]
-    for key in ("x", "y"):
-        stretch[key] = int(clamp(stretch[key], *STRETCH_RANGE))
     result["rules"] = []
     saved_rules = data.get("rules")
     if isinstance(saved_rules, list):
@@ -376,15 +368,14 @@ def clean_exe(text):
 
 
 def clean_rule(item):
-    """A game rule: when `exe` is in front, apply `profile` and (optionally) the screen stretch."""
+    """A game rule: when `exe` is in front, apply `profile` and (optionally) game boost."""
     if not isinstance(item, dict):
         return None
     exe = clean_exe(item.get("exe"))
     profile = item.get("profile")
     if exe is None or not isinstance(profile, str) or len(profile) > 32:
         return None
-    return {"exe": exe, "profile": profile.strip(), "stretch": item.get("stretch") is True,
-            "boost": item.get("boost") is True}
+    return {"exe": exe, "profile": profile.strip(), "boost": item.get("boost") is True}
 
 
 def image_problem(path):
