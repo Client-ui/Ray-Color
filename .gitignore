@@ -1,27 +1,2 @@
-# Local settings and crash-recovery data
-ray_color_config.json
-ray_color_recovery.json
-ray_color_vibrance_recovery.json
-*.tmp
-
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-
-# Build output
-build/
-dist/
-*.spec
-
-# OS and editor files
-Thumbs.db
-desktop.ini
-.vscode/
-.idea/
-installer_output/
-ray_color_display_marker.json
-
-# Local test output
-/tmp/
+/target
+/installer_output
