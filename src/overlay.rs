@@ -3,7 +3,7 @@ use crate::crosshair::{self, Cross};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
-pub struct Shared { pub cross: Cross, pub key: u32, pub warning: String, pub monitors: Vec<[i32; 4]> }
+pub struct Shared { pub cross: Cross, pub key: u32, pub warning: String, pub monitors: Vec<[i32; 4]>, pub quit: bool }
 pub type Handle = Arc<Mutex<Shared>>;
 
 #[cfg(not(windows))]
@@ -67,11 +67,12 @@ mod win {
     pub unsafe fn run(shared: Handle, ctx: eframe::egui::Context) {
         let class: Vec<u16> = "RayColorOverlay\0".encode_utf16().collect();
         let instance = GetModuleHandleW(null());
-        let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+        let wc = WNDCLASSW { lpfnWndProc: Some(crate::system::tray_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, null());
         if hwnd.is_null() { shared.lock().unwrap().warning = "Could not create the overlay window.".into(); return; }
+        crate::system::tray_add(hwnd, instance, shared.clone(), ctx.clone());
         SetTimer(hwnd, 1, 15, None);
         RegisterHotKey(null_mut(), 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'N' as u32);
         let start = Instant::now();

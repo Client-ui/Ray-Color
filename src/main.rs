@@ -5,6 +5,8 @@ mod crosshair;
 mod display;
 mod overlay;
 mod profiles;
+mod settings;
+mod system;
 mod view;
 mod vibrance;
 use crosshair::Cross;
@@ -14,7 +16,7 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Saved { crosshair: Cross, slots: [Option<Cross>; 3], hotkey: String, color: colors::Color, boost: std::collections::BTreeSet<String>, profiles: profiles::Profiles }
+struct Saved { crosshair: Cross, slots: [Option<Cross>; 3], hotkey: String, color: colors::Color, boost: std::collections::BTreeSet<String>, profiles: profiles::Profiles, settings: settings::Settings }
 
 // name, shape, size, thickness, gap, color, dot
 const STYLES: [(&str, &str, i32, i32, i32, &str, i32); 16] = [
@@ -37,7 +39,7 @@ fn keys() -> Vec<(String, u32)> {
     k
 }
 
-struct App { data: Saved, shared: overlay::Handle, undo: Vec<Cross>, zoom: f32, written: String, tab: usize, note: String, modes: Vec<display::Mode>, new_name: String }
+struct App { data: Saved, shared: overlay::Handle, undo: Vec<Cross>, zoom: f32, written: String, tab: usize, note: String, modes: Vec<display::Mode>, new_name: String, look_tab: usize, frames: u32 }
 
 impl App {
     fn load() -> Saved {
@@ -71,6 +73,8 @@ impl App {
         data.color.sanitize();
         data.crosshair.sanitize();
         data.slots.iter_mut().flatten().for_each(Cross::sanitize);
+        data.settings.sanitize();
+        if !data.settings.remember_crosshair { data.crosshair.enabled = false; }
         if !keys().iter().any(|k| k.0 == data.hotkey) { data.hotkey = "X".into(); }
         data
     }
@@ -101,25 +105,27 @@ fn icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    // a second launch just brings back the copy that is already running (maybe from the tray)
+    if !system::first_instance() { return Ok(()); }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::HiDpi::*;
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 740.0]).with_min_inner_size([940.0, 600.0]).with_decorations(false).with_transparent(true).with_icon(icon()), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_min_inner_size([820.0, 520.0]).with_decorations(false).with_icon(icon()), ..Default::default() };
     eframe::run_native("Ray Color", options, Box::new(|cc| {
-        view::theme(&cc.egui_ctx);
-        // undo anything a crash or forced close left behind
+                // undo anything a crash or forced close left behind
         colors::restore();
         boost::restore();
         vibrance::restore();
-        let _ = display::stretch(false);
+        display::recover();
         let data = App::load();
+        view::theme(&cc.egui_ctx, &data.settings);
         let vibrance_ok = match data.color.vibrance.filter(|_| data.color.apply_on_start) { Some(v) => vibrance::set(v), None => true };
         let note = if data.color.apply_on_start && !(colors::apply(&data.color) && vibrance_ok) { "Could not apply your colors.".into() } else { "Ready.".into() };
         let shared = overlay::Handle::default();
         { let mut s = shared.lock().unwrap(); s.cross = data.crosshair.clone(); s.key = keys().iter().find(|k| k.0 == data.hotkey).map_or('X' as u32, |k| k.1); }
         overlay::start(shared.clone(), cc.egui_ctx.clone());
-        Ok(Box::new(App { data, shared, undo: Vec::new(), zoom: 2.0, written: String::new(), tab: 0, note, modes: display::modes(), new_name: String::new() }))
+        Ok(Box::new(App { data, shared, undo: Vec::new(), zoom: 2.0, written: String::new(), tab: 0, note, modes: display::modes(), new_name: String::new(), look_tab: 0, frames: 0 }))
     }))
 }

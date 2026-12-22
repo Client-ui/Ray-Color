@@ -1,48 +1,66 @@
 //! The interface: theme, widgets and pages.
-use crate::{vibrance, boost, colors, crosshair::{self, Cross, SHAPES}, display, keys, profiles, App, STYLES};
+use crate::{settings::{self, Settings, ACCENTS}, system, vibrance, boost, colors, crosshair::{self, Cross, SHAPES}, display, keys, profiles, App, STYLES};
 use eframe::egui::{self, pos2, vec2, Align2, Color32 as C, FontFamily, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
 
-const RED: C = C::from_rgb(225, 29, 72);
-const FIRE: C = C::from_rgb(255, 122, 24);
-const BG: C = C::from_rgb(13, 8, 10);
-const CARD: C = C::from_rgb(25, 15, 18);
-const LINE: C = C::from_rgb(54, 27, 33);
-const MUTED: C = C::from_rgb(165, 140, 146);
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static ACCENT: AtomicUsize = AtomicUsize::new(0);
+/// Main accent colour and its gradient partner.
+fn accent() -> (C, C) {
+    let a = ACCENTS[ACCENT.load(Ordering::Relaxed) % ACCENTS.len()];
+    (C::from_rgb(a.1[0], a.1[1], a.1[2]), C::from_rgb(a.2[0], a.2[1], a.2[2]))
+}
+const BG: C = C::from_rgb(14, 15, 19);
+const SIDE: C = C::from_rgb(19, 20, 26);
+const CARD: C = C::from_rgb(24, 26, 33);
+const RAISED: C = C::from_rgb(36, 39, 49);
+const LINE: C = C::from_rgb(45, 48, 60);
+const MUTED: C = C::from_rgb(146, 151, 166);
 
 fn head(size: f32) -> FontId { FontId::new(size, FontFamily::Name("head".into())) }
 
-pub fn theme(ctx: &egui::Context) {
+pub fn theme(ctx: &egui::Context, settings: &Settings) {
     let mut f = egui::FontDefinitions::default();
     f.font_data.insert("inter".into(), egui::FontData::from_static(include_bytes!("../assets/Inter-Medium.otf")).into());
     f.font_data.insert("poppins".into(), egui::FontData::from_static(include_bytes!("../assets/Poppins-Bold.ttf")).into());
     f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
     f.families.insert(FontFamily::Name("head".into()), vec!["poppins".into(), "inter".into()]);
     ctx.set_fonts(f);
+    apply_look(ctx, settings);
+}
+
+/// Everything the Settings page can change live.
+pub fn apply_look(ctx: &egui::Context, settings: &Settings) {
+    ACCENT.store(settings.accent, Ordering::Relaxed);
+    let (a1, _) = accent();
     let mut v = egui::Visuals::dark();
     v.panel_fill = C::TRANSPARENT;
     v.window_fill = CARD;
     v.extreme_bg_color = BG;
-    v.override_text_color = Some(C::from_rgb(244, 232, 234));
-    v.selection.bg_fill = C::from_rgb(150, 24, 52);
+    v.override_text_color = Some(C::from_rgb(236, 238, 244));
+    v.selection.bg_fill = a1.gamma_multiply(0.55);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.corner_radius = 10.into();
-        w.weak_bg_fill = C::from_rgb(42, 23, 28);
-        w.bg_fill = C::from_rgb(58, 30, 37);
+        w.corner_radius = 8.into();
+        w.weak_bg_fill = RAISED;
+        w.bg_fill = RAISED;
     }
-    v.widgets.hovered.weak_bg_fill = C::from_rgb(84, 29, 40);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, FIRE);
+    v.widgets.hovered.weak_bg_fill = C::from_rgb(48, 52, 66);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, a1);
     ctx.set_visuals(v);
+    ctx.set_zoom_factor(settings.ui_scale as f32 / 100.0);
     ctx.style_mut(|s| {
-        s.animation_time = 0.0;
-        s.spacing.button_padding = vec2(14.0, 8.0);
+        s.animation_time = if settings.animations { 0.15 } else { 0.0 };
+        s.spacing.button_padding = vec2(12.0, 7.0);
         s.spacing.item_spacing = vec2(10.0, 10.0);
+        s.text_styles = egui::Style::default().text_styles;
         for font in s.text_styles.values_mut() { font.size += 1.0; }
     });
 }
 
-/// Horizontal crimson-to-orange fill with rounded ends.
+/// Horizontal accent gradient with rounded ends.
 fn flame(p: &egui::Painter, r: Rect, round: f32) {
-    let mix = |t: f32| C::from_rgb((225.0 + 30.0 * t) as u8, (29.0 + 93.0 * t) as u8, (72.0 - 48.0 * t) as u8);
+    let (a, b) = accent();
+    let mix = |t: f32| { let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8; C::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b())) };
     let round = round.min(r.height() / 2.0).min(r.width() / 2.0);
     let steps = r.width().ceil() as usize / 2 + 1;
     let mut mesh = egui::Mesh::default();
@@ -59,7 +77,7 @@ fn flame(p: &egui::Painter, r: Rect, round: f32) {
 }
 
 fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let r = egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(18).inner_margin(18).show(ui, |ui| {
+    let r = egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(14).inner_margin(16).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(title).font(head(16.0)));
         body(ui)
@@ -71,7 +89,7 @@ fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R
 fn big_button(ui: &mut egui::Ui, text: &str, size: egui::Vec2, lit: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     if lit { flame(ui.painter(), r, 14.0); } else {
-        ui.painter().rect(r, 14.0, C::from_rgb(42, 23, 28), Stroke::new(1.0_f32, if resp.hovered() { FIRE } else { LINE }), StrokeKind::Inside);
+        ui.painter().rect(r, 14.0, RAISED, Stroke::new(1.0_f32, if resp.hovered() { accent().1 } else { LINE }), StrokeKind::Inside);
     }
     if resp.hovered() && lit { ui.painter().rect_stroke(r, 14.0, Stroke::new(1.5_f32, C::WHITE), StrokeKind::Inside); }
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, head(15.0), C::WHITE);
@@ -83,7 +101,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
     if resp.clicked() { *on = !*on; resp.mark_changed(); }
     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, text, FontId::proportional(14.5), ui.visuals().text_color());
     let pill = Rect::from_min_size(pos2(r.right() - 42.0, r.center().y - 11.0), vec2(42.0, 22.0));
-    if *on { flame(ui.painter(), pill, 11.0); } else { ui.painter().rect_filled(pill, 11.0, C::from_rgb(60, 36, 42)); }
+    if *on { flame(ui.painter(), pill, 11.0); } else { ui.painter().rect_filled(pill, 11.0, RAISED); }
     ui.painter().circle_filled(pos2(if *on { pill.right() - 11.0 } else { pill.left() + 11.0 }, pill.center().y), 8.0, C::WHITE);
     resp
 }
@@ -101,12 +119,12 @@ fn slider<N: egui::emath::Numeric>(ui: &mut egui::Ui, text: &str, v: &mut N, lo:
     let p = ui.painter();
     p.text(r.left_top(), Align2::LEFT_TOP, text, FontId::proportional(14.0), MUTED);
     let shown = if step < 1.0 { format!("{now:.2}") } else { format!("{now:.0}") };
-    p.text(r.right_top(), Align2::RIGHT_TOP, shown, head(14.0), FIRE);
+    p.text(r.right_top(), Align2::RIGHT_TOP, shown, head(14.0), accent().1);
     let track = Rect::from_min_max(pos2(r.left() + 8.0, r.bottom() - 11.0), pos2(r.right() - 8.0, r.bottom() - 5.0));
-    p.rect_filled(track, 3.0, C::from_rgb(52, 30, 36));
+    p.rect_filled(track, 3.0, RAISED);
     let x = track.left() + track.width() * ((now - lo) / (hi - lo)) as f32;
     flame(p, Rect::from_min_max(track.min, pos2(x, track.bottom())), 3.0);
-    p.circle(pos2(x, track.center().y), 7.5, C::WHITE, Stroke::new(3.0_f32, RED));
+    p.circle(pos2(x, track.center().y), 7.5, C::WHITE, Stroke::new(3.0_f32, accent().0));
     now != before
 }
 
@@ -133,8 +151,8 @@ fn draw(ctx: &egui::Context, p: &egui::Painter, name: &str, f: &crosshair::Frame
     p.image(tex.id(), Rect::from_center_size(center, size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), C::from_white_alpha(alpha));
 }
 
-const PAGES: [(&str, &str); 5] = [("Crosshair", "Your aim, your style."), ("Colors", "Make enemies easier to see."),
-    ("FPS Boost", "One click, fully reversible."), ("Display", "Resolution and stretched scaling."), ("Profiles", "Whole setups, one click.")];
+const PAGES: [(&str, &str); 6] = [("Crosshair", "Your aim, your style."), ("Colors", "Make enemies easier to see."),
+    ("FPS Boost", "One click, fully reversible."), ("Display", "Resolution and stretched scaling."), ("Profiles", "Whole setups, one click."), ("Settings", "Make Ray Color yours.")];
 
 impl App {
     fn crosshair_page(&mut self, ui: &mut egui::Ui, monitors: &[[i32; 4]]) {
@@ -148,7 +166,7 @@ impl App {
                     Ok(crosshair::render(&c.scaled(factor), crosshair::rgb(&c.color).unwrap_or([255; 3]), 0, 0))
                 };
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 210.0), Sense::hover());
-                ui.painter().rect_filled(r, 14.0, C::from_rgb(52, 54, 66));
+                ui.painter().rect_filled(r, 14.0, C::from_rgb(58, 62, 74));
                 match frame {
                     Ok(f) => draw(&ctx, &ui.painter().with_clip_rect(r), "preview", &f, r.center(), self.zoom, (c.opacity * 255 / 100) as u8),
                     Err(e) => { ui.label(e); }
@@ -167,7 +185,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| for (name, shape, size, t, gap, color, dot) in STYLES {
                     let look = Cross { shape: shape.into(), size, thickness: t, gap, color: color.into(), dot, image: String::new(), ..self.data.crosshair.clone() };
                     let (r, resp) = ui.allocate_exact_size(vec2(58.0, 58.0), Sense::click());
-                    ui.painter().rect(r, 12.0, BG, Stroke::new(1.0_f32, if resp.hovered() { FIRE } else { LINE }), StrokeKind::Inside);
+                    ui.painter().rect(r, 12.0, BG, Stroke::new(1.0_f32, if resp.hovered() { accent().1 } else { LINE }), StrokeKind::Inside);
                     let thumb = crosshair::render(&look, crosshair::rgb(color).unwrap_or([255; 3]), 0, 0);
                     draw(&ctx, &ui.painter().with_clip_rect(r), name, &thumb, r.center(), 1.3, 255);
                     if resp.on_hover_text(name).clicked() { self.use_look(look); }
@@ -184,45 +202,90 @@ impl App {
                         if let Some(c) = self.undo.pop() { self.data.crosshair = Cross { enabled: self.data.crosshair.enabled, ..c }; }
                     }
                 });
-                ui.horizontal_wrapped(|ui| for i in 0..3 {
-                    if ui.button(format!("Save {}", i + 1)).clicked() { self.data.slots[i] = Some(self.data.crosshair.clone()); }
-                    let saved = self.data.slots[i].clone();
-                    if ui.add_enabled(saved.is_some(), egui::Button::new("Load")).clicked() { if let Some(c) = saved { self.use_look(c); } }
-                });
+                ui.label(RichText::new("Your saved slots").color(MUTED));
+                for i in 0..3 {
+                    ui.horizontal(|ui| {
+                        let saved = self.data.slots[i].clone();
+                        ui.label(format!("Slot {}  {}", i + 1, saved.as_ref().map_or("empty", |c| c.shape.as_str())));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Save").clicked() { self.data.slots[i] = Some(self.data.crosshair.clone()); }
+                            if ui.add_enabled(saved.is_some(), egui::Button::new("Load")).clicked() { if let Some(c) = saved { self.use_look(c); } }
+                        });
+                    });
+                }
             });
             let ui = &mut col[1];
+            ui.horizontal(|ui| for (i, name) in ["Look", "Size", "Behaviour"].into_iter().enumerate() {
+                if big_button(ui, name, vec2((ui.available_width() / (3 - i) as f32 - 7.0).max(70.0), 34.0), self.look_tab == i) { self.look_tab = i; }
+            });
             let c = &mut self.data.crosshair;
-            card(ui, "Shape and color", |ui| {
-                egui::ComboBox::from_id_salt("shape").selected_text(&c.shape).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
-                    for s in SHAPES { if ui.selectable_label(c.shape == s, s).clicked() { c.shape = s.into(); if s != "Image" { c.image.clear(); } } }
-                });
-                if c.shape == "Image" { ui.add(egui::TextEdit::singleline(&mut c.image).hint_text("Drop a PNG or GIF here")); }
-                if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) { c.image = p.display().to_string(); c.shape = "Image".into(); }
-                color_row(ui, "Color", &mut c.color);
-                color_row(ui, "Outline", &mut c.outline_color);
-                let mut own = !c.dot_color.is_empty();
-                if toggle(ui, &mut own, "Separate extra-dot color").changed() { c.dot_color = if own { "#FFFFFF".into() } else { String::new() }; }
-                if own { color_row(ui, "Dot", &mut c.dot_color); }
-            });
-            card(ui, "Size", |ui| {
-                for (v, lo, hi, name) in [(&mut c.size, 2, 60, "Size"), (&mut c.thickness, 1, 10, "Thickness"), (&mut c.gap, 0, 30, "Gap"), (&mut c.opacity, 10, 100, "Opacity %"),
-                    (&mut c.scale, 25, 400, "Overlay scale %"), (&mut c.v_len, 25, 300, "Vertical length %"), (&mut c.dot, 1, 20, "Dot size"), (&mut c.outline_width, 1, 4, "Outline width")] {
-                    slider(ui, name, v, lo as f64, hi as f64, 1.0);
+            let shape = c.shape.clone();
+            let shape = shape.as_str();
+            let picture = shape == "Image";
+            let arms = matches!(shape, "Cross" | "Cross + Dot" | "T-Shape" | "Circle + Cross");
+            let has_dot = c.force_dot || matches!(shape, "Cross + Dot" | "Circle + Dot");
+            if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) { c.image = p.display().to_string(); c.shape = "Image".into(); }
+            match self.look_tab {
+                0 => {
+                    card(ui, "Shape", |ui| {
+                        egui::ComboBox::from_id_salt("shape").selected_text(&c.shape).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+                            for s in SHAPES { if ui.selectable_label(c.shape == s, s).clicked() { c.shape = s.into(); if s != "Image" { c.image.clear(); } } }
+                        });
+                        if picture { ui.add(egui::TextEdit::singleline(&mut c.image).hint_text("Drop a PNG or GIF here").desired_width(f32::INFINITY)); }
+                    });
+                    if !picture {
+                        card(ui, "Color", |ui| {
+                            toggle(ui, &mut c.rainbow, "Rainbow");
+                            if !c.rainbow { color_row(ui, "Main", &mut c.color); }
+                            toggle(ui, &mut c.outline, "Outline");
+                            if c.outline { color_row(ui, "Outline", &mut c.outline_color); }
+                            toggle(ui, &mut c.force_dot, "Center dot");
+                            if c.force_dot {
+                                let mut own = !c.dot_color.is_empty();
+                                if toggle(ui, &mut own, "Own dot color").changed() { c.dot_color = if own { "#FFFFFF".into() } else { String::new() }; }
+                                if own { color_row(ui, "Dot", &mut c.dot_color); }
+                            }
+                        });
+                    }
                 }
-            });
-            card(ui, "Options", |ui| {
-                for (v, name) in [(&mut c.outline, "Outline"), (&mut c.force_dot, "Extra center dot"), (&mut c.top, "Top arm"), (&mut c.bottom, "Bottom arm"),
-                    (&mut c.left, "Left arm"), (&mut c.right, "Right arm"), (&mut c.auto_scale, "Scale with resolution"), (&mut c.hide_ads, "Hide while aiming"),
-                    (&mut c.bloom, "Expand when firing"), (&mut c.rainbow, "Rainbow color")] {
-                    toggle(ui, v, name);
+                1 => card(ui, "Size", |ui| {
+                    if !picture {
+                        if shape == "Dot" { slider(ui, "Dot size", &mut c.size, 2.0, 60.0, 1.0); }
+                        else {
+                            slider(ui, "Length", &mut c.size, 2.0, 60.0, 1.0);
+                            slider(ui, "Thickness", &mut c.thickness, 1.0, 10.0, 1.0);
+                            slider(ui, "Gap", &mut c.gap, 0.0, 30.0, 1.0);
+                        }
+                        if arms { slider(ui, "Vertical length %", &mut c.v_len, 25.0, 300.0, 1.0); }
+                        if has_dot { slider(ui, "Center dot size", &mut c.dot, 1.0, 20.0, 1.0); }
+                        if c.outline { slider(ui, "Outline width", &mut c.outline_width, 1.0, 4.0, 1.0); }
+                    }
+                    slider(ui, "Opacity %", &mut c.opacity, 10.0, 100.0, 1.0);
+                    slider(ui, "Overall scale %", &mut c.scale, 25.0, 400.0, 1.0);
+                    toggle(ui, &mut c.auto_scale, "Scale with resolution");
+                }),
+                _ => {
+                    card(ui, "In game", |ui| {
+                        toggle(ui, &mut c.hide_ads, "Hide while aiming (right click)");
+                        if !picture { toggle(ui, &mut c.bloom, "Expand when firing"); }
+                        if arms {
+                            ui.label(RichText::new("Visible arms").color(MUTED));
+                            ui.horizontal(|ui| {
+                                if shape != "T-Shape" { ui.toggle_value(&mut c.top, "Top"); }
+                                ui.toggle_value(&mut c.bottom, "Bottom");
+                                ui.toggle_value(&mut c.left, "Left");
+                                ui.toggle_value(&mut c.right, "Right");
+                            });
+                        }
+                    });
+                    card(ui, "Position", |ui| {
+                        slider(ui, "Left / right", &mut c.offset_x, -300.0, 300.0, 1.0);
+                        slider(ui, "Up / down", &mut c.offset_y, -300.0, 300.0, 1.0);
+                        if ui.button("Re-center").clicked() { c.offset_x = 0; c.offset_y = 0; }
+                        if monitors.len() > 1 { ui.horizontal(|ui| { ui.label("Monitor"); for i in 0..monitors.len() as i32 { ui.selectable_value(&mut c.monitor, i, (i + 1).to_string()); } }); }
+                    });
                 }
-            });
-            card(ui, "Position", |ui| {
-                slider(ui, "Left / right", &mut c.offset_x, -300.0, 300.0, 1.0);
-                slider(ui, "Up / down", &mut c.offset_y, -300.0, 300.0, 1.0);
-                if ui.button("Re-center").clicked() { c.offset_x = 0; c.offset_y = 0; }
-                if monitors.len() > 1 { ui.horizontal(|ui| { ui.label("Monitor"); for i in 0..monitors.len() as i32 { ui.selectable_value(&mut c.monitor, i, (i + 1).to_string()); } }); }
-            });
+            }
         });
     }
 
@@ -273,36 +336,70 @@ impl App {
         }));
     }
 
-    /// Change resolution, then put stretching back on top: Windows keeps scaling per mode.
     fn use_mode(&mut self, m: display::Mode, stretch: bool) {
-        self.note = if !display::set(m, stretch) { "Windows refused that resolution.".into() } else if !stretch { format!("Now {} x {}.", m.0, m.1) } else {
-            match display::stretch(true) { Ok(()) => format!("Now {} x {}, stretched.", m.0, m.1), Err(e) => e }
-        };
+        self.note = if stretch {
+            match display::stretched(m.0, m.1) { Ok(()) => format!("Now {} x {}, stretched.", m.0, m.1), Err(e) => e }
+        } else if display::set(m) { format!("Now {} x {}.", m.0, m.1) } else { "Windows refused that resolution.".into() };
     }
 
     fn display_page(&mut self, ui: &mut egui::Ui) {
         let mut pick = None;
         card(ui, "Stretched in one click", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let mut seen = Vec::new();
-                for &(w, h, hz) in &self.modes {
-                    if (w * 3 == h * 4 || w * 4 == h * 5) && h >= 720 && !seen.contains(&(w, h)) {
-                        seen.push((w, h));
-                        if big_button(ui, &format!("{w} x {h}"), vec2(165.0, 48.0), false) { pick = Some(((w, h, hz), true)); }
-                    }
-                }
-                if seen.is_empty() { ui.label("No 4:3 or 5:4 modes found. Add a custom resolution in your GPU control panel."); }
+            // GPU scaling can stretch any size up to the monitor's, listed by Windows or not
+            let max = self.modes.iter().fold((0, 0), |a, m| (a.0.max(m.0), a.1.max(m.1)));
+            ui.horizontal_wrapped(|ui| for (w, h) in [(1024, 768), (1280, 960), (1280, 1024), (1440, 1080), (1568, 1080), (1680, 1050)] {
+                if w < max.0 && h <= max.1 && big_button(ui, &format!("{w} x {h}"), vec2(140.0, 44.0), false) { pick = Some(((w, h, 0), true)); }
             });
-            ui.label(RichText::new("Still black bars? In NVIDIA Control Panel > Adjust desktop size and position, choose Full-screen, perform scaling on GPU, and tick Override. AMD: turn on GPU Scaling, mode Full panel. Set the same resolution in your game.").color(MUTED));
+            ui.label(RichText::new("Set the same resolution in your game, in fullscreen or borderless. Ctrl+Alt+N goes back to normal.").color(MUTED));
         });
         card(ui, "All resolutions", |ui| {
-            if ui.button("Back to normal  (Ctrl+Alt+N)").clicked() {
-                let ok = display::stretch(false).is_ok() & display::native();
-                self.note = if ok { "Display restored." } else { "Could not fully restore the display." }.into();
+            if ui.button("Back to normal").clicked() {
+                self.note = if display::native() { "Display restored." } else { "Could not restore the display." }.into();
             }
             ui.horizontal_wrapped(|ui| for &(w, h, hz) in &self.modes { if ui.button(format!("{w} x {h} @ {hz}")).clicked() { pick = Some(((w, h, hz), false)); } });
         });
         if let Some((m, s)) = pick { self.use_mode(m, s); }
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let before = self.data.settings.clone();
+        let s = &mut self.data.settings;
+        card(ui, "Background and startup", |ui| {
+            toggle(ui, &mut s.close_to_tray, "Keep running in the background when closed");
+            toggle(ui, &mut s.minimize_to_tray, "Minimize to the tray instead of the taskbar");
+            toggle(ui, &mut s.start_with_windows, "Start with Windows");
+            toggle(ui, &mut s.start_minimized, "Start minimized");
+            ui.label(RichText::new("In the background, find the icon near the clock. Right-click it to quit.").color(MUTED));
+        });
+        card(ui, "Behaviour", |ui| {
+            toggle(ui, &mut s.always_on_top, "Keep this window on top");
+            toggle(ui, &mut s.remember_crosshair, "Remember crosshair on/off between launches");
+            toggle(ui, &mut s.hotkeys_in_app, "F8 and Shift+arrows control the crosshair here");
+            toggle(ui, &mut self.data.color.apply_on_start, "Apply my colors at startup");
+        });
+        card(ui, "Appearance", |ui| {
+            ui.horizontal_wrapped(|ui| for (i, a) in ACCENTS.iter().enumerate() {
+                if big_button(ui, a.0, vec2(110.0, 36.0), s.accent == i) { s.accent = i; }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Interface size");
+                for v in [85, 100, 115, 130] { ui.selectable_value(&mut s.ui_scale, v, format!("{v}%")); }
+            });
+            toggle(ui, &mut s.animations, "Animations");
+        });
+        card(ui, "Data", |ui| ui.horizontal(|ui| {
+            if ui.button("Open settings folder").clicked() { let _ = std::process::Command::new("explorer").arg(crate::folder()).spawn(); }
+            ui.menu_button("Reset app settings", |ui| if ui.button("Yes, reset").clicked() { *s = Settings::default(); ui.close_menu(); });
+        }));
+        if *s != before {
+            if s.start_with_windows != before.start_with_windows && !settings::autostart(s.start_with_windows) {
+                s.start_with_windows = before.start_with_windows;
+                self.note = "Windows did not allow changing startup.".into();
+            }
+            apply_look(ui.ctx(), s);
+            let level = if s.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+        }
     }
 
     fn profiles_page(&mut self, ui: &mut egui::Ui) {
@@ -338,8 +435,51 @@ impl App {
     }
 }
 
+/// The window has no system frame, so its edges and corners need their own resize handling.
+fn resize_edges(ctx: &egui::Context) {
+    use egui::{CursorIcon as I, ResizeDirection as D};
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) { return; }
+    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let r = ctx.screen_rect();
+    let (w, e, n, s) = (p.x < r.left() + 5.0, p.x > r.right() - 5.0, p.y < r.top() + 5.0, p.y > r.bottom() - 5.0);
+    let (dir, icon) = match (w, e, n, s) {
+        (true, _, true, _) => (D::NorthWest, I::ResizeNorthWest), (_, true, true, _) => (D::NorthEast, I::ResizeNorthEast),
+        (true, _, _, true) => (D::SouthWest, I::ResizeSouthWest), (_, true, _, true) => (D::SouthEast, I::ResizeSouthEast),
+        (true, ..) => (D::West, I::ResizeWest), (_, true, ..) => (D::East, I::ResizeEast),
+        (_, _, true, _) => (D::North, I::ResizeNorth), (.., true) => (D::South, I::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(icon);
+    if ctx.input(|i| i.pointer.primary_pressed()) { ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir)); }
+}
+
+impl App {
+    /// Startup state and what the close button does.
+    fn window_rules(&mut self, ctx: &egui::Context) {
+        let s = &self.data.settings;
+        // wait a few frames: eframe shows the window itself after the first one
+        if self.frames < 4 {
+            self.frames += 1;
+            if self.frames == 2 {
+                system::setup_window(&self.shared);
+                if s.always_on_top { ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)); }
+            }
+            if self.frames == 4 && s.start_minimized {
+                if s.close_to_tray || s.minimize_to_tray { system::hide_window(); } else { ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)); }
+            }
+            ctx.request_repaint();
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && s.close_to_tray && !self.shared.lock().unwrap().quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.save();
+            system::hide_window();
+        }
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.window_rules(ctx);
         let (warning, monitors) = {
             let s = self.shared.lock().unwrap();
             self.data.crosshair.enabled = s.cross.enabled; // the hotkey may have changed it
@@ -350,27 +490,32 @@ impl eframe::App for App {
             let axis = |a, b| (i.modifiers.shift && i.key_pressed(b)) as i32 - (i.modifiers.shift && i.key_pressed(a)) as i32;
             (i.key_pressed(F8), (axis(ArrowLeft, ArrowRight), axis(ArrowUp, ArrowDown)))
         });
-        if f8 { self.data.crosshair.enabled ^= true; }
-        self.data.crosshair.offset_x += nudge.0;
-        self.data.crosshair.offset_y += nudge.1;
-        let screen = ctx.screen_rect().shrink(1.0);
+        if self.data.settings.hotkeys_in_app && !ctx.wants_keyboard_input() {
+            if f8 { self.data.crosshair.enabled ^= true; }
+            self.data.crosshair.offset_x += nudge.0;
+            self.data.crosshair.offset_y += nudge.1;
+        }
+        let screen = ctx.screen_rect();
         let body = ctx.layer_painter(egui::LayerId::background());
-        body.rect(screen, 24.0, BG, Stroke::new(1.5_f32, C::from_rgb(120, 25, 42)), StrokeKind::Inside);
+        body.rect_filled(screen, 0.0, BG);
+        body.rect_filled(Rect::from_min_size(screen.min, vec2(190.0, screen.height())), 0.0, SIDE);
+        resize_edges(ctx);
 
         egui::SidePanel::left("nav").resizable(false).show_separator_line(false).exact_width(190.0).frame(egui::Frame::new().inner_margin(16)).show(ctx, |ui| {
             let (r, _) = ui.allocate_exact_size(vec2(158.0, 64.0), Sense::hover());
             ui.painter().text(r.left_center() + vec2(4.0, -9.0), Align2::LEFT_CENTER, "RAY", head(26.0), C::WHITE);
-            ui.painter().text(r.left_center() + vec2(4.0, 17.0), Align2::LEFT_CENTER, "COLOR", head(18.0), FIRE);
+            ui.painter().text(r.left_center() + vec2(4.0, 17.0), Align2::LEFT_CENTER, "COLOR", head(18.0), accent().1);
             ui.add_space(10.0);
             for (i, (name, _)) in PAGES.into_iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(158.0, 44.0), Sense::click());
-                if self.tab == i { flame(ui.painter(), r, 13.0); } else if resp.hovered() { ui.painter().rect_filled(r, 13.0, CARD); }
+                if self.tab == i || resp.hovered() { ui.painter().rect_filled(r, 10.0, if self.tab == i { RAISED } else { CARD }); }
+                if self.tab == i { flame(ui.painter(), Rect::from_min_size(r.min + vec2(0.0, 11.0), vec2(4.0, 22.0)), 2.0); }
                 ui.painter().text(r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, name, head(14.0), if self.tab == i { C::WHITE } else { MUTED });
                 if resp.clicked() { self.tab = i; }
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.label(RichText::new(if self.data.crosshair.enabled { "Crosshair on" } else { "Crosshair off" }).color(MUTED));
-                if boost::active() { ui.label(RichText::new("Boost on").color(FIRE)); }
+                if boost::active() { ui.label(RichText::new("Boost on").color(accent().1)); }
             });
         });
         egui::TopBottomPanel::top("title").show_separator_line(false).frame(egui::Frame::new().inner_margin(16)).show(ctx, |ui| {
@@ -382,10 +527,24 @@ impl eframe::App for App {
                     ui.label(RichText::new(PAGES[self.tab].1).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    for (dot, cmd) in [(RED, egui::ViewportCommand::Close), (FIRE, egui::ViewportCommand::Minimized(true))] {
-                        let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                        ui.painter().circle_filled(r.center(), if resp.hovered() { 10.0 } else { 8.0 }, dot);
-                        if resp.clicked() { ctx.send_viewport_cmd(cmd); }
+                    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    for kind in 0..3 {
+                        let (r, resp) = ui.allocate_exact_size(vec2(34.0, 28.0), Sense::click());
+                        if resp.hovered() { ui.painter().rect_filled(r, 6.0, if kind == 0 { C::from_rgb(196, 43, 58) } else { RAISED }); }
+                        let (p, c, line) = (ui.painter(), r.center(), Stroke::new(1.4_f32, C::WHITE));
+                        match kind {
+                            0 => { p.line_segment([c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)], line); p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], line); }
+                            1 => { p.rect_stroke(Rect::from_center_size(c, vec2(10.0, 10.0)), 1.0, line, StrokeKind::Middle); }
+                            _ => { p.line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], line); }
+                        }
+                        if resp.clicked() {
+                            match kind {
+                                0 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                                1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                                _ if self.data.settings.minimize_to_tray => system::hide_window(),
+                                _ => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                            }
+                        }
                     }
                 });
             });
@@ -393,11 +552,6 @@ impl eframe::App for App {
         egui::TopBottomPanel::bottom("foot").show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 8))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(if warning.is_empty() { &self.note } else { &warning }).color(MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.label(RichText::new("///").color(MUTED)).interact(Sense::drag()).drag_started() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
-                    }
-                });
             });
         });
         egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 4, right: 16, top: 4, bottom: 4 })).show(ctx, |ui| {
@@ -406,7 +560,8 @@ impl eframe::App for App {
                 1 => self.colors_page(ui),
                 2 => self.boost_page(ui),
                 3 => self.display_page(ui),
-                _ => self.profiles_page(ui),
+                4 => self.profiles_page(ui),
+                _ => self.settings_page(ui),
             });
         });
 
@@ -425,7 +580,7 @@ impl eframe::App for App {
         vibrance::restore();
         boost::restore();
         display::native();
-        let _ = display::stretch(false);
+        system::tray_remove();
     }
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { [0.0; 4] }
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { BG.to_normalized_gamma_f32() }
 }

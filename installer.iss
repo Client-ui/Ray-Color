@@ -14,6 +14,9 @@ OutputBaseFilename=RayColorSetup
 SetupIconFile=assets\ray_color.ico
 UninstallDisplayIcon={app}\ray_color.ico
 WizardStyle=modern
+AppMutex=RayColorSingleInstance
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Ray Color"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 [Files]

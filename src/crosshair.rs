@@ -96,7 +96,7 @@ pub fn render(cfg: &Cross, color: [u8; 3], spread: i32, room: i32) -> Frame {
     let (size, t, gap, dot) = (cfg.size, cfg.thickness, cfg.gap + spread, cfg.dot);
     let tall = (size * cfg.v_len / 100).max(1);
     let ow = if cfg.outline { cfg.outline_width } else { 0 };
-    let half = gap + room + size.max(tall) + t + ow + 4;
+    let half = gap + room + size.max(tall).max(dot) + t + ow + 4;
     let mut f = Frame::new(half as usize * 2);
     let c = half;
     let solid = |v: [u8; 3]| [v[0], v[1], v[2], 255];
@@ -108,7 +108,8 @@ pub fn render(cfg: &Cross, color: [u8; 3], spread: i32, room: i32) -> Frame {
     let mut rects: Vec<[i32; 4]> = Vec::new();
     let mut lines: Vec<((f32, f32), (f32, f32))> = Vec::new();
     let mut rings: Vec<f32> = Vec::new();
-    let square = |d: i32| [c - d / 2, c - d / 2, c - d / 2 + d, c - d / 2 + d];
+    // centred on the line, not on the frame, so odd thicknesses do not push the dot off to one side
+    let square = |d: i32| { let a = lo + (t - d).div_euclid(2); [a, a, a + d, a + d] };
     if matches!(shape, "Cross" | "Cross + Dot" | "T-Shape" | "Circle + Cross") {
         if cfg.left { rects.push([lo - gap - size, lo, lo - gap, hi]); }
         if cfg.right { rects.push([hi + gap, lo, hi + gap + size, hi]); }
