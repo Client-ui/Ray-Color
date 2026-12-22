@@ -73,12 +73,14 @@ mod win {
             class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, null());
         if hwnd.is_null() { shared.lock().unwrap().warning = "Could not create the overlay window.".into(); return; }
         SetTimer(hwnd, 1, 15, None);
+        RegisterHotKey(null_mut(), 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'N' as u32);
         let start = Instant::now();
         let (mut key, mut spread, mut tick) = (0u32, 0.0f32, 0u32);
         let mut screens = monitors();
         let mut last: Option<(Cross, [i32; 4], i32, u32)> = None;
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_HOTKEY && msg.wParam == 2 { crate::display::native(); continue; }
             if msg.message == WM_HOTKEY {
                 let mut s = shared.lock().unwrap();
                 s.cross.enabled = !s.cross.enabled;

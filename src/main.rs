@@ -2,7 +2,9 @@
 mod boost;
 mod colors;
 mod crosshair;
+mod display;
 mod overlay;
+mod profiles;
 use crosshair::{Cross, SHAPES};
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
@@ -10,7 +12,7 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Saved { crosshair: Cross, slots: [Option<Cross>; 3], hotkey: String, color: colors::Color, boost: std::collections::BTreeSet<String> }
+struct Saved { crosshair: Cross, slots: [Option<Cross>; 3], hotkey: String, color: colors::Color, boost: std::collections::BTreeSet<String>, profiles: profiles::Profiles }
 
 // name, shape, size, thickness, gap, color, dot
 const STYLES: [(&str, &str, i32, i32, i32, &str, i32); 16] = [
@@ -33,7 +35,7 @@ fn keys() -> Vec<(String, u32)> {
     k
 }
 
-struct App { data: Saved, shared: overlay::Handle, undo: Vec<Cross>, zoom: f32, written: String, tab: usize, note: String }
+struct App { data: Saved, shared: overlay::Handle, undo: Vec<Cross>, zoom: f32, written: String, tab: usize, note: String, modes: Vec<display::Mode>, new_name: String }
 
 impl App {
     fn load() -> Saved {
@@ -62,6 +64,8 @@ impl App {
         if mine.get("boost").is_none() {
             data.boost = boost::TWEAKS.iter().map(|t| t.0).filter(|k| old["boost"][*k].as_bool().unwrap_or(matches!(*k, "power_plan" | "game_mode"))).map(String::from).collect();
         }
+        if mine.get("profiles").is_none() { if let Ok(p) = serde_json::from_value(old["profiles"].clone()) { data.profiles = p; } }
+        profiles::clean(&mut data.profiles);
         data.color.sanitize();
         data.crosshair.sanitize();
         data.slots.iter_mut().flatten().for_each(Cross::sanitize);
@@ -125,7 +129,7 @@ impl eframe::App for App {
             ui.horizontal_centered(|ui| {
                 ui.label(RichText::new("RAY COLOR").size(22.0).strong().color(fire[1]));
                 ui.add_space(24.0);
-                for (i, name) in ["Crosshair", "Colors", "FPS Boost"].into_iter().enumerate() {
+                for (i, name) in ["Crosshair", "Colors", "FPS Boost", "Display", "Profiles"].into_iter().enumerate() {
                     ui.selectable_value(&mut self.tab, i, RichText::new(name).size(15.0));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -204,6 +208,53 @@ impl eframe::App for App {
                 }
                 if ui.button("Restore original colors").clicked() {
                     self.note = if colors::restore() { "Original colors restored.".into() } else { "Could not restore colors.".into() };
+                }
+                return;
+            }
+            if self.tab == 3 {
+                ui.heading("Resolution");
+                ui.label("Changes are temporary. Ctrl+Alt+N or closing Ray Color brings your normal resolution back.");
+                if ui.button("Back to native resolution").clicked() { self.note = if display::native() { "Native resolution restored.".into() } else { "Windows refused.".into() }; }
+                let mut on = display::stretched();
+                if ui.checkbox(&mut on, "Stretched scaling (fills the screen at 4:3)").changed() {
+                    self.note = match display::stretch(on) { Ok(()) => "Scaling changed.".into(), Err(e) => e };
+                }
+                ui.separator();
+                for &(w, h, hz) in &self.modes {
+                    if ui.button(format!("{w} x {h}  at {hz} Hz")).clicked() {
+                        self.note = if display::set((w, h, hz)) { format!("Now {w} x {h}.") } else { "Windows refused that mode.".into() };
+                    }
+                }
+                return;
+            }
+            if self.tab == 4 {
+                ui.heading("Profiles");
+                ui.label("A profile stores your crosshair and colors together.");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Profile name").char_limit(32));
+                    let name = self.new_name.trim().to_string();
+                    let room = self.data.profiles.len() < 24 || self.data.profiles.contains_key(&name);
+                    if ui.add_enabled(!name.is_empty() && room, egui::Button::new("Save current")).clicked() {
+                        self.data.profiles.insert(name.clone(), profiles::Profile { crosshair: self.data.crosshair.clone(), color: self.data.color.clone() });
+                        self.note = format!("Saved {name}.");
+                    }
+                });
+                let mut chosen = None;
+                let mut remove = None;
+                for (name, p) in profiles::builtin() {
+                    if !self.data.profiles.contains_key(&name) && ui.button(&name).clicked() { chosen = Some((name, p)); }
+                }
+                for (name, p) in &self.data.profiles {
+                    ui.horizontal(|ui| {
+                        if ui.button(name).clicked() { chosen = Some((name.clone(), p.clone())); }
+                        ui.menu_button("Delete", |ui| if ui.button("Yes, delete it").clicked() { remove = Some(name.clone()); ui.close_menu(); });
+                    });
+                }
+                if let Some(name) = remove { self.data.profiles.remove(&name); }
+                if let Some((name, p)) = chosen {
+                    self.use_look(p.crosshair);
+                    self.data.color = colors::Color { apply_on_start: self.data.color.apply_on_start, ..p.color };
+                    self.note = if colors::apply(&self.data.color) { format!("Profile {name} applied.") } else { format!("{name}: crosshair applied, colors refused.") };
                 }
                 return;
             }
@@ -299,8 +350,15 @@ impl eframe::App for App {
         self.save();
         colors::restore();
         boost::restore();
+        display::native();
+        let _ = display::stretch(false);
     }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { [0.0; 4] }
+}
+
+fn icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("bundled icon").to_rgba8();
+    egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }
 
 fn main() -> eframe::Result {
@@ -309,7 +367,7 @@ fn main() -> eframe::Result {
         use windows_sys::Win32::UI::HiDpi::*;
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([940.0, 680.0]).with_min_inner_size([760.0, 500.0]).with_decorations(false).with_transparent(true), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([940.0, 680.0]).with_min_inner_size([760.0, 500.0]).with_decorations(false).with_transparent(true).with_icon(icon()), ..Default::default() };
     eframe::run_native("Ray Color", options, Box::new(|cc| {
         let mut v = egui::Visuals::dark();
         v.panel_fill = Color32::TRANSPARENT;
@@ -324,11 +382,12 @@ fn main() -> eframe::Result {
         // undo anything a crash or forced close left behind
         colors::restore();
         boost::restore();
+        let _ = display::stretch(false);
         let data = App::load();
         let note = if data.color.apply_on_start && !colors::apply(&data.color) { "Could not apply your colors.".into() } else { "Ready.".into() };
         let shared = overlay::Handle::default();
         { let mut s = shared.lock().unwrap(); s.cross = data.crosshair.clone(); s.key = keys().iter().find(|k| k.0 == data.hotkey).map_or('X' as u32, |k| k.1); }
         overlay::start(shared.clone(), cc.egui_ctx.clone());
-        Ok(Box::new(App { data, shared, undo: Vec::new(), zoom: 2.0, written: String::new(), tab: 0, note }))
+        Ok(Box::new(App { data, shared, undo: Vec::new(), zoom: 2.0, written: String::new(), tab: 0, note, modes: display::modes(), new_name: String::new() }))
     }))
 }
