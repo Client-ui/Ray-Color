@@ -3,14 +3,15 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Color { pub gamma: f32, pub brightness: f32, pub contrast: f32, pub warmth: f32, pub apply_on_start: bool }
+pub struct Color { pub gamma: f32, pub brightness: f32, pub contrast: f32, pub warmth: f32, pub apply_on_start: bool, pub vibrance: Option<f32> }
 impl Default for Color {
-    fn default() -> Self { Color { gamma: 1.0, brightness: 0.0, contrast: 100.0, warmth: 0.0, apply_on_start: true } }
+    fn default() -> Self { Color { gamma: 1.0, brightness: 0.0, contrast: 100.0, warmth: 0.0, apply_on_start: true, vibrance: None } }
 }
 impl Color {
     pub fn sanitize(&mut self) {
         self.gamma = self.gamma.clamp(0.7, 1.5); self.brightness = self.brightness.clamp(-25.0, 25.0);
         self.contrast = self.contrast.clamp(80.0, 125.0); self.warmth = self.warmth.clamp(0.0, 100.0);
+        self.vibrance = self.vibrance.map(|v| v.clamp(0.0, 100.0));
     }
 }
 pub const PRESETS: [(&str, f32, f32, f32, f32); 9] = [("Default", 1.0, 0.0, 100.0, 0.0), ("Night", 1.0, -8.0, 94.0, 80.0),

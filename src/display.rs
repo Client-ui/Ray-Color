@@ -23,17 +23,35 @@ mod win {
         out
     }
     /// Tested first. CDS_FULLSCREEN makes it temporary: Windows drops it if the app dies.
-    pub fn set(m: Mode) -> bool {
+    pub fn set(m: Mode, stretch: bool) -> bool {
         let mut d = blank();
         d.dmPelsWidth = m.0; d.dmPelsHeight = m.1; d.dmDisplayFrequency = m.2; d.dmBitsPerPel = 32;
         d.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
         unsafe {
+            if stretch { // ask for full-screen scaling with the mode itself, if the driver allows it
+                let mut s = d;
+                s.dmFields |= DM_DISPLAYFIXEDOUTPUT;
+                s.Anonymous1.Anonymous2.dmDisplayFixedOutput = DMDFO_STRETCH;
+                if ChangeDisplaySettingsW(&s, CDS_TEST) == DISP_CHANGE_SUCCESSFUL && ChangeDisplaySettingsW(&s, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL { return true; }
+            }
             ChangeDisplaySettingsW(&d, CDS_TEST) == DISP_CHANGE_SUCCESSFUL
                 && ChangeDisplaySettingsW(&d, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL
         }
     }
     pub fn native() -> bool { unsafe { ChangeDisplaySettingsW(std::ptr::null(), 0) == DISP_CHANGE_SUCCESSFUL } }
 
+    fn current_scaling() -> Option<i32> {
+        unsafe {
+            let (mut np, mut nm) = (0, 0);
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != 0 { return None; }
+            let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![std::mem::zeroed(); np as usize];
+            let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![std::mem::zeroed(); nm as usize];
+            if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), std::ptr::null_mut()) != 0 { return None; }
+            paths.iter().take(np as usize).find(|p| modes.get(p.sourceInfo.Anonymous.modeInfoIdx as usize)
+                .is_some_and(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE && m.Anonymous.sourceMode.position.x == 0 && m.Anonymous.sourceMode.position.y == 0))
+                .map(|p| p.targetInfo.scaling)
+        }
+    }
     /// Sets the primary monitor's scaling and returns the previous value.
     pub fn scaling(wanted: i32) -> Result<i32, String> {
         unsafe {
@@ -54,6 +72,10 @@ mod win {
             for step in [SDC_VALIDATE, SDC_APPLY] {
                 let code = SetDisplayConfig(np, paths.as_ptr(), nm, modes.as_ptr(), SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | step);
                 if code != 0 { return Err(format!("The graphics driver refused (error {code}). Use your GPU control panel.")); }
+            }
+            // read it back: some drivers accept the call and then keep their own mode
+            if wanted == 3 && current_scaling() != Some(3) {
+                return Err("Your graphics driver ignored stretching. Turn on full-screen GPU scaling in its control panel (see the note on the Display page).".into());
             }
             Ok(before)
         }
@@ -84,10 +106,9 @@ pub fn stretch(on: bool) -> Result<(), String> {
     let _ = on;
     Ok(())
 }
-pub fn stretched() -> bool { marker().exists() }
 #[cfg(not(windows))]
 pub fn modes() -> Vec<Mode> { Vec::new() }
 #[cfg(not(windows))]
-pub fn set(_: Mode) -> bool { false }
+pub fn set(_: Mode, _: bool) -> bool { false }
 #[cfg(not(windows))]
 pub fn native() -> bool { false }

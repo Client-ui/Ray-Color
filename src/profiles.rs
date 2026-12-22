@@ -16,6 +16,6 @@ pub fn builtin() -> Vec<(String, Profile)> {
         .map(|(name, shape, size, thickness, gap, color, opacity, preset)| {
             let crosshair = Cross { shape: shape.into(), size, thickness, gap, color: color.into(), opacity, ..Cross::default() };
             let (_, gamma, brightness, contrast, warmth) = PRESETS.into_iter().find(|x| x.0 == preset).unwrap_or(PRESETS[0]);
-            (name.to_string(), Profile { crosshair, color: Color { gamma, brightness, contrast, warmth, apply_on_start: true } })
+            (name.to_string(), Profile { crosshair, color: Color { gamma, brightness, contrast, warmth, apply_on_start: true, vibrance: None } })
         }).to_vec()
 }
